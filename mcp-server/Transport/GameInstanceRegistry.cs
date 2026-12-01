@@ -122,7 +122,8 @@ public sealed class GameInstanceRegistry(ILogger<GameInstanceRegistry> logger)
                 if (!response.Ok)
                 {
                     LogCommand(ServerLogEvents.CommandClientError, LogLevel.Warning, connection, id, operation, elapsed.Elapsed.TotalMilliseconds,
-                        "client_error", ServerLogSummary.SanitizeText(response.Error), payloadSummary, response.ErrorCode);
+                        "client_error", operation == "execute_csharp" ? "exception details omitted" : ServerLogSummary.SanitizeText(response.Error),
+                        payloadSummary, response.ErrorCode);
                     throw new McpException(response.Error ?? $"Game command '{operation}' failed.");
                 }
 

@@ -1,7 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -15,6 +18,7 @@ public sealed class GameTools
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan LongTimeout = TimeSpan.FromSeconds(60);
+    private const int DefaultLocalPort = 22023;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [McpServerTool(Name = "list_instances", ReadOnly = true)]
@@ -64,17 +68,57 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "join_game", Destructive = true)]
-    [Description("First call list_game_servers and set_game_server to select the target server, then join an online room by its game code through PSManager.JoinGameFromCode.")]
+    [Description("Join an online room by code. Pass a serverIndex or serverUrl to query a specific server. With neither, or when the index no longer exists, use the game's FindGameByCode search. After host_game, wait a few seconds for the server to synchronize the room before calling join_game.")]
     public static async Task<string> JoinGame(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Human-readable Among Us room code.")] string gameCode,
         GameInstanceRegistry registry,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description("Optional server index returned by list_game_servers.")] int? serverIndex = null,
+        [Description("Optional trusted matchmaking base URL, including scheme and port if required.")] string? serverUrl = null)
     {
         var normalizedCode = gameCode?.Trim().ToUpperInvariant();
         if (normalizedCode is null || normalizedCode.Length is not (4 or 6) || normalizedCode.Any(c => c is < 'A' or > 'Z'))
             throw new McpException("gameCode must contain four or six ASCII letters.");
-        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "join_game", new { gameCode = normalizedCode }, LongTimeout, null, cancellationToken), Json);
+        if (serverIndex is not null && serverUrl is not null)
+            throw new McpException("Specify either serverIndex or serverUrl.");
+        if (serverUrl is not null &&
+            (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+             uri.Host.Length == 0 || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0))
+            throw new McpException("serverUrl must be an HTTP or HTTPS matchmaking base URL without credentials, query, or fragment.");
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "join_game",
+            new { gameCode = normalizedCode, serverIndex, serverUrl }, LongTimeout, null, cancellationToken), Json);
+    }
+
+    [McpServerTool(Name = "host_local_game", Destructive = true)]
+    [Description("Start a LocalGame lobby directly and return its UDP port. The host instance also joins the lobby.")]
+    public static async Task<string> HostLocalGame(
+        [Description("Registered game instance GUID.")] string instanceId,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("UDP port to bind on the host. Defaults to 22023.")] int port = DefaultLocalPort)
+    {
+        if (port is < 1 or > 65535)
+            throw new McpException("port must be between 1 and 65535.");
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "host_local_game",
+            new { port }, LongTimeout, null, cancellationToken), Json);
+    }
+
+    [McpServerTool(Name = "join_local_game", Destructive = true)]
+    [Description("Join a LocalGame lobby directly by its host IPv4 address and UDP port.")]
+    public static async Task<string> JoinLocalGame(
+        [Description("Registered game instance GUID.")] string instanceId,
+        [Description("Host IPv4 address, such as 127.0.0.1 for another client on the same computer.")] string ip,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("Host UDP port. Defaults to 22023.")] int port = DefaultLocalPort)
+    {
+        if (!IPAddress.TryParse(ip, out var address) || address.AddressFamily != AddressFamily.InterNetwork)
+            throw new McpException("ip must be an IPv4 address.");
+        if (port is < 1 or > 65535)
+            throw new McpException("port must be between 1 and 65535.");
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "join_local_game",
+            new { ip = address.ToString(), port }, LongTimeout, null, cancellationToken), Json);
     }
 
     [McpServerTool(Name = "get_room_status", ReadOnly = true)]
@@ -118,7 +162,7 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "set_window_state", Destructive = true)]
-    [Description("Show and foreground, restore, or minimize a registered Among Us window by its verified process ID.")]
+    [Description("Show and foreground, restore, or minimize a registered Among Us window. Keep the game window in the foreground by default. Change its window state only when the user requests it.")]
     public static string SetWindowState(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("One of: foreground, restore, background.")] string state,
@@ -129,6 +173,9 @@ public sealed class GameTools
             throw new McpException("Window control is available only on Windows.");
         if (!instance.Online)
             throw new McpException("The selected game instance is offline.");
+        if (instance.State.ValueKind != JsonValueKind.Object || !instance.State.TryGetProperty("loginReady", out var loginReady) ||
+            loginReady.ValueKind != JsonValueKind.True)
+            throw new McpException("Wait for login to finish before changing the game window state.");
         if (state is not ("foreground" or "restore" or "background"))
             throw new McpException("state must be foreground, restore, or background.");
 
@@ -136,7 +183,10 @@ public sealed class GameTools
         if (process.HasExited || !(Path.GetFileName(process.MainModule?.FileName) ?? "").Equals("Among Us.exe", StringComparison.OrdinalIgnoreCase))
             throw new McpException("The registered process is no longer the expected Among Us executable.");
 
-        var handle = process.MainWindowHandle;
+        // A hidden Unity window can leave MainWindowHandle pointing at another window in the same process.
+        var handle = NativeWindow.FindUnityWindow(instance.ProcessId);
+        if (handle == IntPtr.Zero)
+            handle = process.MainWindowHandle;
         if (handle == IntPtr.Zero)
             throw new McpException("The registered game process has no main window handle.");
 
@@ -146,21 +196,29 @@ public sealed class GameTools
         }
         else
         {
-            NativeWindow.ShowWindow(handle, NativeWindow.SwRestore);
-            if (state == "foreground" && !NativeWindow.SetForegroundWindow(handle))
-                throw new McpException("Windows did not allow the game window to become foreground.");
+            if (NativeWindow.IsIconic(handle) || !NativeWindow.IsWindowVisible(handle))
+                NativeWindow.ShowWindow(handle, NativeWindow.SwRestore);
+            if (state == "foreground")
+                NativeWindow.SetForegroundWindow(handle);
         }
 
-        return JsonSerializer.Serialize(new { instanceId, state, processId = instance.ProcessId }, Json);
+        return JsonSerializer.Serialize(new
+        {
+            instanceId, state, processId = instance.ProcessId,
+            isVisible = NativeWindow.IsWindowVisible(handle),
+            isMinimized = NativeWindow.IsIconic(handle),
+            isForeground = NativeWindow.GetForegroundWindow() == handle
+        }, Json);
     }
 
     [McpServerTool(Name = "get_screen", ReadOnly = true)]
-    [Description("Return structured active-screen information and the current clickable button inventory.")]
+    [Description("Return active-screen metadata and button, input, and text objects. An optional filter narrows the object lists while preserving metadata and action IDs.")]
     public static async Task<string> GetScreen(
         [Description("Registered game instance GUID.")] string instanceId,
         GameInstanceRegistry registry,
-        CancellationToken cancellationToken) =>
-        JsonSerializer.Serialize(await Dispatch(registry, instanceId, "get_screen", new { }, DefaultTimeout, null, cancellationToken), Json);
+        CancellationToken cancellationToken,
+        [Description("Case-insensitive substring matched against object names, paths, labels, input types, or visible text.")] string? filter = null) =>
+        JsonSerializer.Serialize(await Dispatch(registry, instanceId, "get_screen", new { filter }, DefaultTimeout, null, cancellationToken), Json);
 
     [McpServerTool(Name = "set_text", Destructive = true)]
     [Description("Set text in the currently active game text control identified by get_screen. The plugin revalidates the screen and control before writing.")]
@@ -231,29 +289,42 @@ public sealed class GameTools
         CancellationToken cancellationToken) =>
         JsonSerializer.Serialize(await Dispatch(registry, instanceId, "get_account_info", new { includeUserIdToken }, DefaultTimeout, null, cancellationToken), Json);
 
-    [McpServerTool(Name = "set_itch_auth_token_and_login", Destructive = true)]
-    [Description("On an Itch client only, replace EOSManager.platformAuthToken with the supplied Itch API key and call LoginWithCorrectPlatform. Automatically handle first-sign-in account creation, login-success confirmation and friend-code registration. If age verification is requested, dateOfBirth defaults to the user's supplied date, 2000-04-04, and is submitted through the game's native validation. Never call for other platform types.")]
-    public static async Task<string> SetItchAuthTokenAndLogin(
+    [McpServerTool(Name = "force_logout", Destructive = true)]
+    [Description("End an unfinished login and close its overlay only when testing a single client or multiple clients in LocalGame.")]
+    public static async Task<string> ForceLogout(
         [Description("Registered game instance GUID.")] string instanceId,
-        [Description("Itch API key to use as the platform auth token. Do not include this value in logs or prompts.")] string platformAuthToken,
         GameInstanceRegistry registry,
-        CancellationToken cancellationToken,
-        [Description("Actual date of birth for an age-verification prompt, formatted yyyy-MM-dd. Defaults to the date the user supplied, 2000-04-04. Must be a real date from 1901 through last year in UTC. Pass null to disable automatic age submission. Never provide an estimated or fabricated date.")] string? dateOfBirth = "2000-04-04")
+        CancellationToken cancellationToken) =>
+        JsonSerializer.Serialize(await Dispatch(registry, instanceId, "force_logout", new { }, DefaultTimeout, null, cancellationToken), Json);
+
+    [McpServerTool(Name = "set_itch_token", Destructive = true)]
+    [Description("Store an Itch API key in the selected game process for a subsequent login_with_itch_token call. This also works with an isolated AppData directory.")]
+    public static async Task<string> SetItchToken(
+        [Description("Registered game instance GUID.")] string instanceId,
+        [Description("Itch API key supplied by the user. Keep this value out of logs and replies.")] string platformAuthToken,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(platformAuthToken) || platformAuthToken.Length > 8192)
             throw new McpException("platformAuthToken must contain 1 to 8192 characters.");
 
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "set_itch_token",
+            new { platformAuthToken }, DefaultTimeout, null, cancellationToken), Json);
+    }
+
+    [McpServerTool(Name = "login_with_itch_token", Destructive = true)]
+    [Description("Start or resume login using the key from set_itch_token. Automatically handles supported account-creation, age verification, and friend-code prompts. Waits up to 15 seconds for login and overlay closure.")]
+    public static async Task<string> LoginWithItchToken(
+        [Description("Registered game instance GUID.")] string instanceId,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("Actual date of birth for age verification, in yyyy-MM-dd. Defaults to the user's supplied 2000-04-04. Use null to disable automatic age submission.")] string? dateOfBirth = "2000-04-04")
+    {
         if (dateOfBirth is not null && !IsSupportedDateOfBirth(dateOfBirth))
             throw new McpException("dateOfBirth must be a valid real date formatted yyyy-MM-dd, from 1901 through last year in UTC.");
 
-        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
-        {
-            ["platformAuthToken"] = platformAuthToken,
-            ["dateOfBirth"] = dateOfBirth
-        };
-
-        var result = await Dispatch(registry, instanceId, "set_itch_auth_token_and_login",
-            payload, TimeSpan.FromSeconds(95), null, cancellationToken);
+        var result = await Dispatch(registry, instanceId, "login_with_itch_token",
+            new { dateOfBirth }, TimeSpan.FromSeconds(16), null, cancellationToken);
         return JsonSerializer.Serialize(result, Json);
     }
 
@@ -349,7 +420,7 @@ public sealed class GameTools
 
     [McpServerTool(Name = "execute_csharp", Destructive = true, OpenWorld = true)]
     [Description("Execute a C# fragment inside the selected game process. This is privileged in-process code execution and may read credentials or freeze or crash the game.")]
-    public static async Task<string> ExecuteCSharp(
+    public static async Task<CallToolResult> ExecuteCSharp(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("C# fragment to execute in the game process.")] string code,
         GameInstanceRegistry registry,
@@ -357,7 +428,16 @@ public sealed class GameTools
     {
         if (string.IsNullOrWhiteSpace(code) || code.Length > 32_000)
             throw new McpException("code must contain 1 to 32000 characters.");
-        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "execute_csharp", new { code }, LongTimeout, null, cancellationToken), Json);
+        try
+        {
+            var result = await Dispatch(registry, instanceId, "execute_csharp", new { code }, LongTimeout, null, cancellationToken);
+            return new CallToolResult { Content = [new TextContentBlock { Text = JsonSerializer.Serialize(result, Json) }] };
+        }
+        catch (McpException error)
+        {
+            // Let MCP return arbitrary script exceptions without the SDK logging them.
+            return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = error.Message }] };
+        }
     }
 
     [McpServerTool(Name = "list_loaded_mods", ReadOnly = true)]
@@ -377,10 +457,11 @@ public sealed class GameTools
         [Description("Return entries after this sequence number; defaults to 0.")] long afterSequence = 0,
         [Description("Maximum entries to return, from 1 to 1000; defaults to 200.")] int limit = 200,
         [Description("Optional source filters, such as Unity or a BepInEx plugin source.")] string[]? sources = null,
-        [Description("Optional log-level filters.")] string[]? levels = null)
+        [Description("Optional log-level filters.")] string[]? levels = null,
+        [Description("Case-insensitive substring matched against source, level, message, or stack trace before applying limit.")] string? filter = null)
     {
-        if (afterSequence < 0)
-            throw new McpException("afterSequence must be zero or greater.");
+        if (afterSequence < 0 || afterSequence == long.MaxValue)
+            throw new McpException("afterSequence must be between 0 and 9223372036854775806.");
         if (limit is < 1 or > 1000)
             throw new McpException("limit must be between 1 and 1000.");
 
@@ -393,6 +474,8 @@ public sealed class GameTools
             payload["sources"] = sources;
         if (levels is not null)
             payload["levels"] = levels;
+        if (filter is not null)
+            payload["filter"] = filter;
         return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "read_game_logs", payload, DefaultTimeout, null, cancellationToken), Json);
     }
 
@@ -516,12 +599,51 @@ public sealed class GameTools
         public const int SwMinimize = 6;
         public const int SwRestore = 9;
 
-        [DllImport("user32.dll", SetLastError = true)]
+        public static IntPtr FindUnityWindow(int processId)
+        {
+            IntPtr result = IntPtr.Zero;
+            var className = new StringBuilder(256);
+            EnumWindows((window, _) =>
+            {
+                GetWindowThreadProcessId(window, out uint ownerId);
+                if (ownerId != (uint)processId || GetClassName(window, className, className.Capacity) == 0 ||
+                    !string.Equals(className.ToString(), "UnityWndClass", StringComparison.Ordinal))
+                    return true;
+                result = window;
+                return false;
+            }, IntPtr.Zero);
+            return result;
+        }
+
+        private delegate bool EnumWindowsCallback(IntPtr handle, IntPtr parameter);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr handle, StringBuilder className, int maxCount);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
+
+        [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool ShowWindow(IntPtr handle, int command);
 
-        [DllImport("user32.dll", SetLastError = true)]
+        [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetForegroundWindow(IntPtr handle);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsIconic(IntPtr handle);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowVisible(IntPtr handle);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
     }
 }

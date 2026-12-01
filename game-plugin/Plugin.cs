@@ -46,7 +46,7 @@ internal static class RuntimeInfo
     public static string GameVersion = "unknown";
 }
 
-public sealed class BridgeBehaviour : MonoBehaviour
+public sealed partial class BridgeBehaviour : MonoBehaviour
 {
     private const int MaxSequenceDurationMs = 180_000;
     private const int MaxQueuedCommands = 128;
@@ -160,7 +160,7 @@ public sealed class BridgeBehaviour : MonoBehaviour
         catch (Exception error)
         {
             errorCode = error.GetType().Name;
-            errorMessage = error.Message;
+            errorMessage = work.Operation == "execute_csharp" ? error.ToString() : error.Message;
         }
 
         if (operation != null && errorCode == null)
@@ -178,7 +178,7 @@ public sealed class BridgeBehaviour : MonoBehaviour
                 catch (Exception error)
                 {
                     errorCode = error.GetType().Name;
-                    errorMessage = error.Message;
+                    errorMessage = work.Operation == "execute_csharp" ? error.ToString() : error.Message;
                     break;
                 }
                 if (!hasNext) break;
@@ -202,6 +202,10 @@ public sealed class BridgeBehaviour : MonoBehaviour
     private IEnumerator? BuildOperation(CommandWork work, Action<object?> setResult)
     {
         JsonElement p = work.Payload;
+        if (!IsLoginReady() && work.Operation is not ("get_game_status" or "read_game_logs" or "force_logout" or "set_itch_token" or "login_with_itch_token"))
+            throw new InvalidOperationException("The login flow is not complete or its overlay is still open. Wait for login, read logs, use the Itch token tools, or use force_logout for LocalGame testing.");
+        if (localGameOnly && work.Operation is "host_game" or "join_game")
+            throw new InvalidOperationException("This client was forced offline for LocalGame testing. Restart it and complete a normal login before using online rooms.");
         switch (work.Operation)
         {
             case "capture_screenshot":
@@ -218,12 +222,18 @@ public sealed class BridgeBehaviour : MonoBehaviour
             case "host_game":
                 return HostGame(work, GetString(p, "gameMode"), setResult);
             case "join_game":
-                return JoinGame(work, GetString(p, "gameCode"), setResult);
+                return JoinGame(work, GetString(p, "gameCode"),
+                    GetProperty(p, "serverIndex") is { ValueKind: JsonValueKind.Number } serverIndex ? serverIndex.GetInt32() : null,
+                    GetStringOrNull(p, "serverUrl"), setResult);
+            case "host_local_game":
+                return LocalGame(work, null, GetProperty(p, "port")?.GetInt32() ?? 22023, setResult);
+            case "join_local_game":
+                return LocalGame(work, GetString(p, "ip"), GetProperty(p, "port")?.GetInt32() ?? 22023, setResult);
             case "get_room_status":
                 setResult(GetRoomStatus());
                 return null;
             case "get_screen":
-                setResult(GetScreen());
+                setResult(GetScreen(GetStringOrNull(p, "filter")));
                 return null;
             case "click_button":
                 setResult(ClickButton(p));
@@ -239,8 +249,14 @@ public sealed class BridgeBehaviour : MonoBehaviour
             case "get_account_info":
                 setResult(GetAccountInfo(GetBool(p, "includeUserIdToken")));
                 return null;
-            case "set_itch_auth_token_and_login":
-                return SetItchTokenAndLogin(GetString(p, "platformAuthToken"),
+            case "force_logout":
+                setResult(ForceLogout());
+                return null;
+            case "set_itch_token":
+                setResult(SetItchToken(GetString(p, "platformAuthToken")));
+                return null;
+            case "login_with_itch_token":
+                return LoginWithItchToken(
                     p.TryGetProperty("dateOfBirth", out var birthDate) ? birthDate.GetString() : ItchLoginFlow.DefaultDateOfBirth, setResult);
             case "send_chat_message":
                 setResult(SendChatMessage(GetString(p, "message")));
@@ -315,6 +331,9 @@ public sealed class BridgeBehaviour : MonoBehaviour
             processId = Environment.ProcessId,
             workingDirectory = Environment.CurrentDirectory,
             platformType = Constants.GetPlatformType().ToString(),
+            loginReady = IsLoginReady(),
+            loginOverlayOpen = IsLoginOverlayOpen(),
+            localGameOnly,
             scene = SceneManager.GetActiveScene().name,
             frame = Time.frameCount,
             isFocused = Application.isFocused,
@@ -438,6 +457,7 @@ public sealed class BridgeBehaviour : MonoBehaviour
                 isHost = client.AmHost });
             yield break;
         }
+        client.LastDisconnectReason = DisconnectReasons.Unknown;
         DestroyableSingleton<PSManager>.Instance.JoinGameFromCode(gameCode);
         while (true)
         {
@@ -450,6 +470,8 @@ public sealed class BridgeBehaviour : MonoBehaviour
                     clientId = client.ClientId, isHost = client.AmHost });
                 yield break;
             }
+            if (client && client.LastDisconnectReason == DisconnectReasons.GameNotFound)
+                throw new InvalidOperationException("GameNotFound in the game's server search.");
             yield return null;
         }
     }
@@ -547,8 +569,8 @@ public sealed class BridgeBehaviour : MonoBehaviour
             ["loggedIn"] = loggedIn,
             ["ready"] = finished && loggedIn,
             ["platformType"] = Constants.GetPlatformType().ToString(),
-            ["puid"] = exists ? ReadAccountField(() => eos!.ProductUserId) : null,
-            ["friendCode"] = exists ? ReadAccountField(() => eos!.FriendCode) : null,
+            ["puid"] = exists && IsLoginReady() ? ReadAccountField(() => eos!.ProductUserId) : null,
+            ["friendCode"] = exists && IsLoginReady() ? ReadAccountField(() => eos!.FriendCode) : null,
             ["tryingToLogin"] = exists && eos!.tryingToLogin
         };
         if (includeToken) data["userIdToken"] = exists ? ReadAccountField(() => eos!.UserIDToken) : null;
@@ -562,8 +584,9 @@ public sealed class BridgeBehaviour : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private object GetScreen()
+    private object GetScreen(string? filter = null)
     {
+        filter = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
         string scene = SceneManager.GetActiveScene().name;
         Camera? camera = Camera.main;
         var buttons = GetActiveButtons().Select(button =>
@@ -588,15 +611,27 @@ public sealed class BridgeBehaviour : MonoBehaviour
         var textNodes = UObject.FindObjectsOfType<TMP_Text>()
             .Where(text => text && text.gameObject.activeInHierarchy && !text.GetComponentInParent<TMP_InputField>())
             .Select(text => new { name = text.name, path = GetHierarchy(text.transform), text = text.text })
-            .Where(item => !string.IsNullOrWhiteSpace(item.text)).Take(300).ToArray();
+            .Where(item => !string.IsNullOrWhiteSpace(item.text) &&
+                (filter is null || ContainsScreenFilter(item.name, filter) || ContainsScreenFilter(item.path, filter) ||
+                 ContainsScreenFilter(item.text, filter))).Take(300).ToArray();
         var inputs = UObject.FindObjectsOfType<TextBoxTMP>().Where(input => input && input.enabled && input.gameObject.activeInHierarchy)
             .Select(input => new { instanceId = input.GetInstanceID(), name = input.name, path = GetHierarchy(input.transform), kind = "TextBoxTMP", sensitive = input.Hidden, text = input.Hidden ? null : input.text })
             .Concat(UObject.FindObjectsOfType<TMP_InputField>().Where(input => input && input.enabled && input.gameObject.activeInHierarchy)
                 .Select(input => new { instanceId = input.GetInstanceID(), name = input.name, path = GetHierarchy(input.transform), kind = "TMP_InputField", sensitive = input.inputType == TMP_InputField.InputType.Password, text = input.inputType == TMP_InputField.InputType.Password ? null : input.text })).ToArray();
+
+        var filteredButtons = filter is null ? buttons : buttons.Where(button =>
+            ContainsScreenFilter(button.name, filter) || ContainsScreenFilter(button.path, filter) ||
+            button.labels.Any(label => ContainsScreenFilter(label, filter))).ToArray();
+        var filteredInputs = filter is null ? inputs : inputs.Where(input =>
+            ContainsScreenFilter(input.name, filter) || ContainsScreenFilter(input.path, filter) ||
+            ContainsScreenFilter(input.kind, filter) || ContainsScreenFilter(input.text, filter)).ToArray();
         string signature = scene + "|" + string.Join("|", buttons.Select(button => button.instanceId.ToString(CultureInfo.InvariantCulture) + ":" + button.clickable + ":" + string.Join("/", button.labels))) + "|" + string.Join(",", inputs.Select(input => input.instanceId));
         lastScreenId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature)))[..16];
-        return new { screenId = lastScreenId, scene, frame = Time.frameCount, width = Screen.width, height = Screen.height, buttons, inputs, text = textNodes };
+        return new { screenId = lastScreenId, scene, frame = Time.frameCount, width = Screen.width, height = Screen.height, buttons = filteredButtons, inputs = filteredInputs, text = textNodes };
     }
+
+    private static bool ContainsScreenFilter(string? value, string filter) =>
+        value?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
 
     [HideFromIl2Cpp]
     private object SetText(JsonElement payload)
@@ -672,59 +707,6 @@ public sealed class BridgeBehaviour : MonoBehaviour
             yield return null;
         }
         setResult(new { completedSteps = completed, totalSteps = steps.GetArrayLength(), frame = Time.frameCount });
-    }
-
-    [HideFromIl2Cpp]
-    private IEnumerator SetItchTokenAndLogin(string token, string? birthDate, Action<object?> setResult)
-    {
-        if (string.IsNullOrWhiteSpace(token) || token.Length > 8192) throw new InvalidOperationException("platformAuthToken is required and must be at most 8192 characters.");
-        DateTime? dateOfBirth = ItchLoginFlow.ParseBirthDate(birthDate);
-        if (Constants.GetPlatformType() != Platforms.StandaloneItch) throw new InvalidOperationException("Account switching is available only when the runtime platform is Itch.");
-        AmongUsClient? client = AmongUsClient.Instance;
-        if (client && client.AmConnected) throw new InvalidOperationException("Leave the current room before switching the EOS platform account.");
-        EOSManager eos = DestroyableSingleton<EOSManager>.Instance;
-        if (itchLogin != null && itchLogin.CanResume(eos, token))
-        {
-            // Resume only a login started by this bridge, with the same token.
-            // Preserve submission flags so retries never duplicate backend writes.
-            itchLogin.SetBirthDate(dateOfBirth);
-        }
-        else
-        {
-            if (eos.tryingToLogin)
-                throw new InvalidOperationException("Another EOS login is already in progress. Wait for it to finish before switching accounts.");
-            SetPlatformAuthToken(eos, token);
-            itchLogin = new ItchLoginAutomation(eos, dateOfBirth);
-            itchLogin.PrepareNewLogin();
-            // Never accept the previous account's friend code as completion.
-            eos.FriendCode = null;
-            // The game's invalid-user callback only assigns this when null.
-            // A previous account's continuance token cannot create the new one.
-            eos.continuanceToken = null;
-            eos.LoginWithCorrectPlatform();
-        }
-        ItchLoginAutomation automation = itchLogin;
-        float deadline = Time.realtimeSinceStartup + 90f;
-        while (Time.realtimeSinceStartup < deadline)
-        {
-            if (automation.Advance())
-            {
-                itchLogin = null;
-                setResult(new { success = true, account = GetAccountInfo(includeToken: false) });
-                yield break;
-            }
-            yield return null;
-        }
-        throw new TimeoutException($"Login did not complete within 90 seconds (stage: {automation.Stage}). Inspect account status before retrying; retrying the same token can resume this bridge's pending login.");
-    }
-
-    private static void SetPlatformAuthToken(EOSManager eos, string token)
-    {
-        if (eos.Pointer == IntPtr.Zero) throw new InvalidOperationException("EOSManager native instance pointer is null.");
-        // Audited installed interop setter: native field offset + ManagedStringToIl2Cpp + FieldWriteWbarrierStub.
-        // The original private field is emitted as a public interop field-access property.
-        eos.platformAuthToken = token;
-        if (!string.Equals(eos.platformAuthToken, token, StringComparison.Ordinal)) throw new InvalidOperationException("The Itch platformAuthToken field did not match after native write.");
     }
 
     [HideFromIl2Cpp]
@@ -1036,7 +1018,7 @@ public sealed class BridgeBehaviour : MonoBehaviour
             Task<object?> execution = context.Run(() => runner(new ScriptGlobals(this)));
             while (!execution.IsCompleted) yield return null;
             object? value = execution.GetAwaiter().GetResult();
-            setResult(new { result = DescribeValue(value, 0), warning = "Full in-process privileges. Cancellation is cooperative; synchronous loops cannot be interrupted safely." });
+            setResult(new { result = DescribeValue(value, 0) });
         }
         finally { scriptContext = null; }
     }

@@ -117,7 +117,7 @@ internal sealed class GameLogs : ILogListener, IDisposable
     {
         long after = TryReadInt64(payload, "afterSequence") ?? 0;
         int limit = (int)Math.Clamp(TryReadInt64(payload, "limit") ?? 200, 1, 1000);
-        GameLogReadPage page = buffer.ReadAfter(after, limit, ReadStrings(payload, "sources"), ReadStrings(payload, "levels"));
+        GameLogReadPage page = buffer.ReadAfter(after, limit, ReadStrings(payload, "sources"), ReadStrings(payload, "levels"), TryReadString(payload, "filter"));
         return new GameLogsReadResponse(page.Entries, page.NextSequence, page.OldestSequence, page.Truncated,
             page.DroppedMemoryEntries, mirror.DroppedEntries, mirror.DiskFailureCount, page.SourceCounts,
             mirror.Path, mirror.LastError, BootstrapLogPath, captureStartedAtUtc);

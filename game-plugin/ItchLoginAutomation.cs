@@ -72,7 +72,7 @@ internal sealed class ItchLoginAutomation
         bool failed = infoVisible && (info.titleTexxt.text == translations.GetString(StringNames.Failed)
             || info.titleTexxt.text == translations.GetString(StringNames.SignInIssueTitle, Constants.GetCurrentPlatformName()));
         bool loggedIn = DataManager.Player.Account.LoginStatus == EOSManager.AccountLoginStatus.LoggedIn;
-        bool finished = eos.HasFinishedLoginFlow();
+        bool finished = eos.HasFinishedLoginFlow() && !Visible(account.waitingText) && !Visible(account.postLoadWaiting);
         bool parent = Visible(account.enterGuardianEmailWindow) || Visible(account.updateGuardianEmailWindow)
             || (finished && DataManager.Player.Account.LoginStatus == EOSManager.AccountLoginStatus.WaitingForParent);
         var state = new LoginUiState(

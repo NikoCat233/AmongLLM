@@ -10,13 +10,16 @@ public sealed class GameLogsTests
         var buffer = new GameLogBuffer();
         buffer.Append("Unity", "Info", "one");
         buffer.Append("TOHE", "Error", "two");
-        buffer.Append("Unity", "Warning", "three");
-        var first = buffer.ReadAfter(0, 1, new[] { "unity", "tohe" }, new[] { "Error", "Warning" });
+        buffer.Append("Unity", "Warning", "three", "trace with TWO");
+        buffer.Append("Unity", "Warning", "four");
+        var first = buffer.ReadAfter(0, 1, new[] { "unity", "tohe" }, new[] { "Error", "Warning" }, filter: "TWO");
         Assert.Equal(2, first.Entries.Single().Seq);
         Assert.Equal(2, first.NextSequence);
-        var second = buffer.ReadAfter(first.NextSequence, 1, new[] { "Unity", "TOHE" }, new[] { "Error", "Warning" });
+        var second = buffer.ReadAfter(first.NextSequence, 1, new[] { "Unity", "TOHE" }, new[] { "Error", "Warning" }, filter: "TWO");
         Assert.Equal(3, second.Entries.Single().Seq);
-        Assert.Empty(buffer.ReadAfter(second.NextSequence).Entries);
+        var last = buffer.ReadAfter(second.NextSequence, filter: "TWO");
+        Assert.Empty(last.Entries);
+        Assert.Equal(4, last.NextSequence);
     }
 
     [Fact]

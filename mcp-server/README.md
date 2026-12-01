@@ -44,11 +44,11 @@ Incoming WebSocket text messages are limited to 32 MiB so screenshot PNG respons
 ]
 ```
 
-`set_text` targets a control listed by `get_screen` and carries its `screenId`, Unity control instance ID, and text. The plugin checks that the same screen and active `TextBoxTMP` or `TMP_InputField` still own the control before changing it.
+`get_screen` accepts an optional case-insensitive substring `filter` on object names, paths, labels, input types, and visible text. Filtered responses retain screen metadata and action IDs. `set_text` uses the `screenId` and Unity control instance ID from that response and revalidates both before changing the text.
 
 Agents should specify `timeoutMs` on each `click` and `waitForButton` step to state the maximum wait for a missing button. Omitted values default to **5000 ms**; explicit values may be 1–60000 ms. A `click` step waits for its button before clicking, and an unavailable button stops the sequence when its step limit or the overall deadline expires.
 
-`read_game_logs` returns Unity and BepInEx log entries with sequence numbers. Use `afterSequence` for incremental reads and optional `sources` / `levels` filters. Each response also includes ring-buffer cursor details and the path or error for the local JSONL mirror. The server only reads logs when this tool is called; it does not poll automatically.
+`read_game_logs` returns Unity and BepInEx log entries with sequence numbers. Pass `nextSequence` back as `afterSequence` for incremental reads. The optional `sources`, `levels`, and case-insensitive substring `filter` apply before `limit`. Each response also includes ring-buffer cursor details and the path or error for the local JSONL mirror.
 
 `send_rpc` accepts `targetNetId`, `callId`, `sendOption`, optional `targetClientId`, and an ordered `fields` array. `send_hazel_message` accepts a complete structured Hazel envelope as its `message` argument. RPC mode contains `targetNetId` and `callId`:
 
@@ -67,14 +67,18 @@ Typed fields support `bool`, `byte`, `sbyte`, `int16`, `uint16`, `int32`, `uint3
 ## Tools
 
 - Instance and state: `list_instances`, `get_game_status`, `get_room_status`
-- Servers and rooms: `list_game_servers`, `set_game_server`, `host_game`, `join_game`
+- Servers and rooms: `list_game_servers`, `set_game_server`, `host_game`, `join_game`, `host_local_game`, `join_local_game`
 - Display and UI: `capture_game_screenshot`, `set_window_state`, `get_screen`, `set_text`, `click_button`, `click_sequence`
-- Account: `get_account_info`, `set_itch_auth_token_and_login`
+- Account: `get_account_info`, `set_itch_token`, `login_with_itch_token`, `force_logout`
 - Game actions: `send_chat_message`, `send_rpc`, `send_hazel_message`, `snap_to`
 - Object and code inspection: `list_net_objects`, `read_net_object_properties`, `write_net_object_property`, `execute_csharp`
 - Diagnostics: `list_loaded_mods`, `read_game_logs`
 
-Before creating or joining an online room, call `list_game_servers(instanceId)` and select the target server using its returned `serverIndex` with `set_game_server`. Then call `host_game(instanceId, gameMode?)` or `join_game(instanceId, gameCode)`. The default host mode is `Normal`; `HideNSeek` is also supported. Join takes a four or six letter room code. Host and join use the game's `PSManager` coroutine and return only after a joined room is observed, with a 60-second command deadline. The native flow may leave an existing room. A timed-out call has an unknown outcome; inspect `get_room_status` or `get_game_status` before retrying. Server indexes are deterministic for the current list, while the region name is the durable identity if the list changes.
+Before hosting an online room, select a region with `list_game_servers` and `set_game_server`, then call `host_game` with `Normal` (default) or `HideNSeek`. Wait a few seconds for the server to synchronize the room before calling `join_game`. Join accepts a four- or six-letter room code and either a `serverIndex` or a trusted matchmaking `serverUrl`. An omitted target or an unknown index uses the game's `FindGameByCode` search. A timed-out call has an unknown outcome. Check `get_room_status` or `get_game_status` before retrying.
+
+Use `host_local_game` and `join_local_game` for direct LocalGame tests. Both accept a UDP `port` (default 22023). Joining also takes the host IPv4 address as `ip`. The host call reports a port conflict to MCP.
+
+Keep the game window in the foreground by default. Call `set_window_state` only when the user requests a change. The result reports visibility, minimization, and whether Windows granted foreground focus.
 
 `get_room_status` reads the current `GameData` roster live. Its `players` array is sorted by `clientId`; each entry includes `isHost`, PUID, friend code, `playerId`, level, all available outfits, position when a PlayerControl exists, `roleType`, `isDead`, and a `playerInfo` summary. `playerInfoReady` is false while game data has not been created.
 
@@ -84,7 +88,9 @@ The server writes readable console logs as `[HH:mm:ss] [Level] message`, using l
 
 Application logs cover startup, port fallback, WebSocket acceptance, registration/reconnection/disconnection, and command completion/error/timeout/transport failures. Routine queued, sent, and cancellation events are Debug-level; successful completions are Information-level, while actionable failures remain visible as warnings or errors. Command events include the instance, process, command ID, operation, elapsed time, outcome, and bounded payload/result summaries. RPC and Hazel summaries show target IDs, send options, typed scalar/vector fields, and bounded string values; SnapTo summaries show the network object ID and coordinates. Byte payload contents, credentials, code, chat/text contents, screenshot data, game log entries, and arbitrary inspection results remain omitted or redacted. Plugin error messages are sanitized and included to make failures actionable.
 
-The Itch account tool passes the token through the bridge without server-side logging. It can complete the first-sign-in account-creation and friend-code prompts. If the game requests age verification, it uses the actual `dateOfBirth` supplied by the user (`2000-04-04` by default), formatted as `yyyy-MM-dd`; the accepted range is 1901 through the previous UTC calendar year. Passing `null` sends an explicit null and disables automated age verification. The tool does not guess a date or bypass age checks. `execute_csharp` executes code inside the game process and can read credentials, hang, or crash that process. Use it only with trusted snippets.
+`set_itch_token` passes the token into the game process without server-side logging. `login_with_itch_token` waits up to 15 seconds and handles first-sign-in, age verification, and friend-code prompts. Supply a real `dateOfBirth` in `yyyy-MM-dd` from 1901 through the previous UTC calendar year. The default is the user's supplied `2000-04-04`. Pass `null` to disable automatic submission. Before login completes, the tools allow instance discovery and status, logs, Itch token operations, and `force_logout` for LocalGame tests. Check `loginReady` and `loginOverlayOpen` before entering a room. Restart a forced-offline client before using it online.
+
+`execute_csharp` executes code inside the game process and can read credentials, hang, or crash that process. Use it only with trusted snippets. MCP receives the complete exception text, including inner exceptions and stack traces.
 
 ## Tests
 

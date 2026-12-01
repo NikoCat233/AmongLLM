@@ -348,7 +348,7 @@ public sealed class GameInstanceRegistryTests : IAsyncLifetime
             value => value.Contains("hello bridge", StringComparison.Ordinal));
 
         var logs = GameTools.ReadGameLogs(instanceId, _registry, CancellationToken.None,
-            afterSequence: 42, limit: 50, sources: ["Unity"], levels: ["Warning"]);
+            afterSequence: 42, limit: 50, sources: ["Unity"], levels: ["Warning"], filter: "network error");
         using (var command = await ReceiveJsonAsync(client))
         {
             var payload = command.RootElement.GetProperty("payload");
@@ -357,6 +357,7 @@ public sealed class GameInstanceRegistryTests : IAsyncLifetime
             Assert.Equal(50, payload.GetProperty("limit").GetInt32());
             Assert.Equal("Unity", payload.GetProperty("sources")[0].GetString());
             Assert.Equal("Warning", payload.GetProperty("levels")[0].GetString());
+            Assert.Equal("network error", payload.GetProperty("filter").GetString());
             await SendJsonAsync(client, new { type = "response", id = command.RootElement.GetProperty("id").GetString(), ok = true, result = new { entries = Array.Empty<object>(), nextSequence = 42 } });
         }
         await logs;
@@ -374,25 +375,34 @@ public sealed class GameInstanceRegistryTests : IAsyncLifetime
         await setText;
 
         var apiKey = "test-itch-key-never-log";
-        foreach (var invalidDate in new[] { "1900-12-31", $"{DateTime.UtcNow.Year:0000}-01-01", "2000-02-30", "02/03/2000" })
-        {
-            var invalidLogin = GameTools.SetItchAuthTokenAndLogin(instanceId, apiKey, _registry, CancellationToken.None, invalidDate);
-            await Assert.ThrowsAsync<McpException>(async () => await invalidLogin);
-        }
-
-        var login = GameTools.SetItchAuthTokenAndLogin(instanceId, apiKey, _registry, CancellationToken.None);
+        var storeToken = GameTools.SetItchToken(instanceId, apiKey, _registry, CancellationToken.None);
         using (var command = await ReceiveJsonAsync(client))
         {
             var payload = command.RootElement.GetProperty("payload");
-            Assert.Equal("set_itch_auth_token_and_login", command.RootElement.GetProperty("operation").GetString());
+            Assert.Equal("set_itch_token", command.RootElement.GetProperty("operation").GetString());
             Assert.Equal(apiKey, payload.GetProperty("platformAuthToken").GetString());
-            Assert.False(payload.TryGetProperty("authToken", out _));
+            Assert.False(payload.TryGetProperty("dateOfBirth", out _));
+            await SendJsonAsync(client, new { type = "response", id = command.RootElement.GetProperty("id").GetString(), ok = true, result = new { stored = true } });
+        }
+        await storeToken;
+        foreach (var invalidDate in new[] { "1900-12-31", $"{DateTime.UtcNow.Year:0000}-01-01", "2000-02-30", "02/03/2000" })
+        {
+            var invalidLogin = GameTools.LoginWithItchToken(instanceId, _registry, CancellationToken.None, invalidDate);
+            await Assert.ThrowsAsync<McpException>(async () => await invalidLogin);
+        }
+
+        var login = GameTools.LoginWithItchToken(instanceId, _registry, CancellationToken.None);
+        using (var command = await ReceiveJsonAsync(client))
+        {
+            var payload = command.RootElement.GetProperty("payload");
+            Assert.Equal("login_with_itch_token", command.RootElement.GetProperty("operation").GetString());
+            Assert.False(payload.TryGetProperty("platformAuthToken", out _));
             Assert.Equal("2000-04-04", payload.GetProperty("dateOfBirth").GetString());
             await SendJsonAsync(client, new { type = "response", id = command.RootElement.GetProperty("id").GetString(), ok = true, result = new { loginStatus = "LoggedIn" } });
         }
         await login;
 
-        var omittedDateLogin = GameTools.SetItchAuthTokenAndLogin(instanceId, apiKey, _registry, CancellationToken.None, null);
+        var omittedDateLogin = GameTools.LoginWithItchToken(instanceId, _registry, CancellationToken.None, null);
         using (var command = await ReceiveJsonAsync(client))
         {
             var payload = command.RootElement.GetProperty("payload");
@@ -403,20 +413,20 @@ public sealed class GameInstanceRegistryTests : IAsyncLifetime
         await omittedDateLogin;
 
         var dateOfBirth = "1998-02-03";
-        var loginWithDate = GameTools.SetItchAuthTokenAndLogin(instanceId, apiKey, _registry, CancellationToken.None, dateOfBirth);
+        var loginWithDate = GameTools.LoginWithItchToken(instanceId, _registry, CancellationToken.None, dateOfBirth);
         using (var command = await ReceiveJsonAsync(client))
         {
             var payload = command.RootElement.GetProperty("payload");
-            Assert.Equal("set_itch_auth_token_and_login", command.RootElement.GetProperty("operation").GetString());
-            Assert.Equal(apiKey, payload.GetProperty("platformAuthToken").GetString());
+            Assert.Equal("login_with_itch_token", command.RootElement.GetProperty("operation").GetString());
             Assert.Equal(dateOfBirth, payload.GetProperty("dateOfBirth").GetString());
-            Assert.False(payload.TryGetProperty("authToken", out _));
+            Assert.False(payload.TryGetProperty("platformAuthToken", out _));
             await SendJsonAsync(client, new { type = "response", id = command.RootElement.GetProperty("id").GetString(), ok = true, result = new { loginStatus = "LoggedIn" } });
         }
         await loginWithDate;
 
         var authLogText = string.Join("\n", _logProvider.Entries
-            .Where(entry => entry.Values.TryGetValue("Operation", out var operation) && Equals(operation, "set_itch_auth_token_and_login"))
+            .Where(entry => entry.Values.TryGetValue("Operation", out var operation) &&
+                operation is "set_itch_token" or "login_with_itch_token")
             .SelectMany(entry => entry.Values.Values.Select(value => value?.ToString() ?? "").Append(entry.Message)));
         Assert.DoesNotContain(apiKey, authLogText, StringComparison.Ordinal);
         Assert.DoesNotContain(dateOfBirth, authLogText, StringComparison.Ordinal);

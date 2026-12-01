@@ -58,19 +58,20 @@ internal sealed class GameLogBuffer
         }
     }
 
-    public GameLogReadPage ReadAfter(long afterSequence, int limit = 200, string[]? sources = null, string[]? levels = null)
+    public GameLogReadPage ReadAfter(long afterSequence, int limit = 200, string[]? sources = null, string[]? levels = null, string? filter = null)
     {
         if (afterSequence < 0 || afterSequence == long.MaxValue) throw new ArgumentOutOfRangeException(nameof(afterSequence));
-        var page = Read(afterSequence + 1, limit, sources: sources, levels: levels);
+        var page = Read(afterSequence + 1, limit, sources: sources, levels: levels, filter: filter);
         // Public MCP cursors are exclusive: passing nextSequence as afterSequence never repeats a record.
         return page with { NextSequence = page.NextSequence - 1 };
     }
 
-    public GameLogReadPage Read(long? cursor = null, int limit = 100, string? source = null, string? level = null, string[]? sources = null, string[]? levels = null)
+    public GameLogReadPage Read(long? cursor = null, int limit = 100, string? source = null, string? level = null, string[]? sources = null, string[]? levels = null, string? filter = null)
     {
         limit = Math.Clamp(limit, 1, 1000);
         source = string.IsNullOrWhiteSpace(source) ? null : source.Trim();
         level = string.IsNullOrWhiteSpace(level) ? null : level.Trim();
+        filter = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
         var sourceFilter = sources is { Length: > 0 } ? new HashSet<string>(sources, StringComparer.OrdinalIgnoreCase) : null;
         var levelFilter = levels is { Length: > 0 } ? new HashSet<string>(levels, StringComparer.OrdinalIgnoreCase) : null;
 
@@ -91,6 +92,11 @@ internal sealed class GameLogBuffer
                 if (level is not null && !string.Equals(entry.Level, level, StringComparison.OrdinalIgnoreCase)) continue;
                 if (sourceFilter != null && !sourceFilter.Contains(entry.Source)) continue;
                 if (levelFilter != null && !levelFilter.Contains(entry.Level)) continue;
+                if (filter is not null &&
+                    !entry.Source.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
+                    !entry.Level.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
+                    !entry.Message.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
+                    !(entry.StackTrace?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)) continue;
                 page.Add(entry);
                 if (page.Count == limit) break;
             }

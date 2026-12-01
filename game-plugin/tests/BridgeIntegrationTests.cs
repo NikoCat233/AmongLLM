@@ -35,12 +35,17 @@ public sealed class BridgeIntegrationTests
         int port = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single()).Port;
         var observedCommand = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         var observedCommands = new ConcurrentQueue<JsonElement>();
+        const string scriptError = "System.InvalidOperationException: outer\n ---> System.ArgumentException: inner\n   at Script.Run()";
         var plugin = new SocketClient((command, session) =>
         {
             if (command.GetProperty("type").GetString() != "command") return;
             observedCommands.Enqueue(command.Clone());
             observedCommand.TrySetResult(command.Clone());
-            session.TrySend(new { type = "response", id = command.GetProperty("id").GetString(), ok = true, result = new { submitted = true } });
+            string? id = command.GetProperty("id").GetString();
+            if (command.GetProperty("operation").GetString() == "execute_csharp")
+                session.TrySend(new { type = "response", id, ok = false, error = new { code = "InvalidOperationException", message = scriptError } });
+            else
+                session.TrySend(new { type = "response", id, ok = true, result = new { submitted = true } });
         }, _ => { }, new SocketClientOptions { Ports = new[] { port } });
         plugin.Start();
         try
@@ -93,7 +98,8 @@ public sealed class BridgeIntegrationTests
             Assert.Contains("send_rpc", names);
             Assert.Contains("send_hazel_message", names);
             Assert.Contains("read_game_logs", names);
-            foreach (var name in new[] { "list_game_servers", "set_game_server", "host_game", "join_game", "get_room_status" })
+            foreach (var name in new[] { "list_game_servers", "set_game_server", "host_game", "join_game",
+                "host_local_game", "join_local_game", "get_room_status", "force_logout", "set_itch_token", "login_with_itch_token" })
                 Assert.Contains(name, names);
             using var callResponse = await http.PostAsJsonAsync("/mcp", new { jsonrpc = "2.0", id = 3, method = "tools/call", @params = new { name = "send_rpc", arguments = new { instanceId = SocketClient.InstanceId, targetNetId = 1, callId = 2, sendOption = "Reliable", targetClientId = -1, fields = Array.Empty<object>() } } });
             callResponse.EnsureSuccessStatusCode();
@@ -107,7 +113,9 @@ public sealed class BridgeIntegrationTests
                 ("list_game_servers", new { instanceId = SocketClient.InstanceId }),
                 ("set_game_server", new { instanceId = SocketClient.InstanceId, serverIndex = 2 }),
                 ("host_game", new { instanceId = SocketClient.InstanceId }),
-                ("join_game", new { instanceId = SocketClient.InstanceId, gameCode = "ABCDEF" }),
+                ("join_game", new { instanceId = SocketClient.InstanceId, gameCode = "ABCDEF", serverIndex = 2 }),
+                ("host_local_game", new { instanceId = SocketClient.InstanceId }),
+                ("join_local_game", new { instanceId = SocketClient.InstanceId, ip = "127.0.0.1", port = 25123 }),
                 ("get_room_status", new { instanceId = SocketClient.InstanceId })
             };
             foreach (var (name, arguments) in roomTools)
@@ -120,6 +128,18 @@ public sealed class BridgeIntegrationTests
             var dispatched = observedCommands.ToArray();
             Assert.Equal(roomTools.Select(tool => tool.Name), dispatched.Skip(1).Select(command => command.GetProperty("operation").GetString()));
             Assert.Equal("Normal", dispatched[3].GetProperty("payload").GetProperty("gameMode").GetString());
+            Assert.Equal(2, dispatched[4].GetProperty("payload").GetProperty("serverIndex").GetInt32());
+            Assert.Equal(22023, dispatched[5].GetProperty("payload").GetProperty("port").GetInt32());
+            Assert.Equal("127.0.0.1", dispatched[6].GetProperty("payload").GetProperty("ip").GetString());
+            Assert.Equal(25123, dispatched[6].GetProperty("payload").GetProperty("port").GetInt32());
+
+            using var scriptResponse = await http.PostAsJsonAsync("/mcp", new { jsonrpc = "2.0", id = "script-error", method = "tools/call",
+                @params = new { name = "execute_csharp", arguments = new { instanceId = SocketClient.InstanceId, code = "throw new Exception();" } } });
+            scriptResponse.EnsureSuccessStatusCode();
+            using var scriptRpc = ReadRpc(await scriptResponse.Content.ReadAsStringAsync());
+            var scriptResult = scriptRpc.RootElement.GetProperty("result");
+            Assert.True(scriptResult.GetProperty("isError").GetBoolean());
+            Assert.Contains(scriptError, scriptResult.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
         }
         finally
         {
