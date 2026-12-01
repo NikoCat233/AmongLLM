@@ -48,7 +48,7 @@ LocalGame 可直接用 `host_local_game(port?)` 建房，再用 `join_local_game
 
 房主可以读写房间内所有已注册网络对象，并对其他玩家 SnapTo。普通客户端可以读取对象，写入和 RPC 限于自己拥有的对象。属性修改返回本地读回结果；要同步给其他玩家，需要调用游戏对应的 RPC 或序列化路径。
 
-Itch 客户端可先调用 `set_itch_token` 传入 API key，再调用 `login_with_itch_token`。只在游戏进程中保存 key，隔离 AppData 时也可使用。登录最多等待 15 秒，可用同一 token 续接当前登录。命令通过游戏原有流程处理出生日期、首次 Sign In、成功确认和好友代码注册。出生日期默认使用用户提供的 `2000-04-04`，可通过 `dateOfBirth` 指定其他真实日期。等待期间可读取日志和定位实例。仅做 LocalGame 测试时可用 `force_logout` 结束未完成的登录，之后要重启客户端才能重新上线。进入房间前可通过 `get_game_status` 确认 `loginReady` 为 true、`loginOverlayOpen` 为 false。
+Itch 客户端可先调用 `set_itch_token` 传入 API key，再调用 `login_with_itch_token`。只在游戏进程中保存 key，隔离 AppData 时也可使用。登录最多等待 15 秒，可用同一 token 续接当前登录。命令通过游戏原有流程处理首次 Sign In、成功确认和好友代码注册。等待期间可读取日志和定位实例。仅做 LocalGame 测试时可用 `force_logout` 结束未完成的登录，之后要重启客户端才能重新上线。进入房间前可通过 `get_game_status` 确认 `loginReady` 为 true、`loginOverlayOpen` 为 false。
 
 `send_rpc` 直接使用 `StartRpcImmediately` / `FinishRpcImmediately`。`send_hazel_message` 接受完整的类型化 writer 指令，包含原始 Hazel 标签嵌套。C# 片段在游戏进程内运行；正常异步续体回到 Unity 主线程，超时不能安全中断同步死循环。
 

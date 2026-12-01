@@ -16,11 +16,11 @@
     <Using Include="Xunit" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../mcp-server/mcp-server.csproj" />
-    <Compile Include="..\SocketClient.cs" Link="SocketClient.cs" />
-    <Compile Include="..\GameLogBuffer.cs" Link="GameLogBuffer.cs" />
-    <Compile Include="..\PropertyPath.cs" Link="PropertyPath.cs" />
-    <Compile Include="..\UnityThreadContext.cs" Link="UnityThreadContext.cs" />
-    <Compile Include="..\ButtonWait.cs" Link="ButtonWait.cs" />
-    <Compile Include="..\Login\LoginUiFlow.cs" Link="LoginUiFlow.cs" />
+    <Compile Include="..\Bridge\SocketClient.cs" Link="SocketClient.cs" />
+    <Compile Include="..\Tools\Diagnostics\GameLogBuffer.cs" Link="GameLogBuffer.cs" />
+    <Compile Include="..\Tools\Network\PropertyPath.cs" Link="PropertyPath.cs" />
+    <Compile Include="..\Tools\Scripting\UnityThreadContext.cs" Link="UnityThreadContext.cs" />
+    <Compile Include="..\Tools\Screen\ButtonWait.cs" Link="ButtonWait.cs" />
+    <Compile Include="..\Tools\Login\LoginUiFlow.cs" Link="LoginUiFlow.cs" />
   </ItemGroup>
 </Project>

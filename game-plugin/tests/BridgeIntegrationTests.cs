@@ -95,7 +95,8 @@ public sealed class BridgeIntegrationTests
             using var toolsResponse = await http.PostAsJsonAsync("/mcp", new { jsonrpc = "2.0", id = 2, method = "tools/list" });
             toolsResponse.EnsureSuccessStatusCode();
             using var tools = ReadRpc(await toolsResponse.Content.ReadAsStringAsync());
-            string[] names = tools.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()!).ToArray();
+            var discoveredTools = tools.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
+            string[] names = discoveredTools.Select(tool => tool.GetProperty("name").GetString()!).ToArray();
             Assert.Contains("send_rpc", names);
             Assert.Contains("send_hazel_message", names);
             Assert.Contains("read_game_logs", names);
@@ -103,6 +104,11 @@ public sealed class BridgeIntegrationTests
             foreach (var name in new[] { "list_game_servers", "set_game_server", "host_online_game", "join_online_game",
                 "host_local_game", "join_local_game", "get_room_status", "force_logout", "set_itch_token", "login_with_itch_token" })
                 Assert.Contains(name, names);
+            foreach (var name in new[] { "login_with_itch_token", "login_with_epic_token", "run_login_flow" })
+            {
+                var tool = Assert.Single(discoveredTools, tool => tool.GetProperty("name").GetString() == name);
+                Assert.False(tool.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("dateOfBirth", out _));
+            }
             using var callResponse = await http.PostAsJsonAsync("/mcp", new { jsonrpc = "2.0", id = 3, method = "tools/call", @params = new { name = "send_rpc", arguments = new { instanceId = SocketClient.InstanceId, targetNetId = 1, callId = 2, sendOption = "Reliable", targetClientId = -1, fields = Array.Empty<object>() } } });
             callResponse.EnsureSuccessStatusCode();
             using var result = ReadRpc(await callResponse.Content.ReadAsStringAsync());

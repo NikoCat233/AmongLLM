@@ -91,7 +91,7 @@ internal sealed class EpicRefreshAuth(AuthInterface auth)
         var complete = (Action<LoginCallbackInfoInternal>)handle.Target!;
         handle.Free();
         try { complete(data); }
-        catch (Exception error) { UnityEngine.Debug.LogError($"[AmongLLM] Epic Auth callback failed ({error.GetType().Name})."); }
+        catch (Exception error) { Plugin.Logger.LogError($"Epic Auth callback failed ({error.GetType().Name})."); }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]

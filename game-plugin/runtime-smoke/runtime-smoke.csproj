@@ -8,6 +8,6 @@
     <RollForward>LatestPatch</RollForward>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../UnityThreadContext.cs" Link="UnityThreadContext.cs" />
+    <Compile Include="../Tools/Scripting/UnityThreadContext.cs" Link="UnityThreadContext.cs" />
   </ItemGroup>
 </Project>

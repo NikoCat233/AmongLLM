@@ -1,8 +1,6 @@
-using System.Globalization;
-
 namespace AmongLLM.GamePlugin;
 
-internal enum LoginUiAction { Wait, SubmitBirthDate, SignIn, ConfirmSuccess, SaveFriendCode, CloseFriendCode, Complete }
+internal enum LoginUiAction { Wait, SignIn, ConfirmSuccess, SaveFriendCode, CloseFriendCode, Complete }
 
 internal sealed record LoginUiState(
     bool AgePrompt = false, bool SignInPrompt = false, bool SuccessPrompt = false,
@@ -14,9 +12,6 @@ internal sealed record LoginUiState(
 // prompt ordering can be tested without submitting real account requests.
 internal sealed class LoginUiFlow
 {
-    public const string DefaultDateOfBirth = "2000-04-04"; // Date explicitly supplied by the operator.
-    private bool ageSubmitted;
-    private int ageSubmissions;
     private bool signInSubmitted;
     private bool successConfirmed;
     private bool friendCodeSubmitted;
@@ -27,34 +22,17 @@ internal sealed class LoginUiFlow
     // unknown outcome retains the flag across command retries.
     public void FriendCodeRejected() => friendCodeSubmitted = false;
 
-    public static DateTime? ParseBirthDate(string? value)
-    {
-        if (value == null) return null;
-        if (!DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-            || date.Year <= 1900 || date.Year >= DateTime.UtcNow.Year)
-            throw new ArgumentException("dateOfBirth must be a real date in yyyy-MM-dd format within the game's supported years (1901 to last year).");
-        return date;
-    }
-
-    public LoginUiAction Advance(LoginUiState state, bool hasBirthDate)
+    public LoginUiAction Advance(LoginUiState state)
     {
         if (state.Failed)
             throw new InvalidOperationException($"The game reported a login error during {Stage}. Inspect the account dialog and game logs.");
         if (state.RequiresParent)
             throw new InvalidOperationException("Login requires guardian verification. Complete the game's guardian flow before retrying; no permissions were overridden.");
 
-        if (!state.AgePrompt) ageSubmitted = false;
         if (state.AgePrompt)
         {
             Stage = "age verification";
-            if (!hasBirthDate)
-                throw new InvalidOperationException("Age verification requires dateOfBirth (the account owner's actual date, yyyy-MM-dd). Retry with the same credential to resume this login.");
-            if (ageSubmitted) return LoginUiAction.Wait;
-            if (ageSubmissions >= 3)
-                throw new InvalidOperationException("The game repeatedly requested age verification after three submissions. Inspect the account dialog before retrying.");
-            ageSubmitted = true;
-            ageSubmissions++;
-            return LoginUiAction.SubmitBirthDate;
+            return LoginUiAction.Wait;
         }
         if (state.SignInPrompt && !signInSubmitted)
         {

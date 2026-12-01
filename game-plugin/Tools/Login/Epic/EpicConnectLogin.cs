@@ -86,7 +86,7 @@ internal sealed class EpicConnectLogin : OnlineLoginSession
             {
                 if (!reportedAuthLogin)
                 {
-                    Debug.Log("[AmongLLM] Epic Auth is LoggedIn. Requesting the Connect credential.");
+                    Plugin.Logger.LogInfo("Epic Auth is LoggedIn. Requesting the Connect credential.");
                     reportedAuthLogin = true;
                 }
                 if (!silent) stage = "copying Epic Account ID token";
@@ -103,7 +103,7 @@ internal sealed class EpicConnectLogin : OnlineLoginSession
                 {
                     if (!silent) stage = "EOS Connect login";
                     if (!silent && type == ExternalCredentialType.Epic)
-                        Debug.Log($"[AmongLLM] Epic Auth is LoggedIn. CopyIdToken returned {result}; using the Epic access token for EOS Connect.");
+                        Plugin.Logger.LogInfo($"Epic Auth is LoggedIn. CopyIdToken returned {result}; using the Epic access token for EOS Connect.");
                     Connect(callback, credential, type, silent);
                     yield break;
                 }

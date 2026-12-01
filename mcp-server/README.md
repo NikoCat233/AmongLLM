@@ -66,6 +66,8 @@ Typed fields support `bool`, `byte`, `sbyte`, `int16`, `uint16`, `int32`, `uint3
 
 ## Tools
 
+The [Mcp](Mcp) directory groups tool implementations by feature, matching the [GamePlugin source layout](../game-plugin/README.md#tool-source-layout). [GameTools.cs](Mcp/GameTools.cs) contains shared dispatch code. Hosting and the game WebSocket protocol live in [Hosting](Hosting) and [Transport](Transport).
+
 - Instance and state: `list_instances`, `get_game_status`, `get_room_status`
 - Servers and rooms: `list_game_servers`, `set_game_server`, `host_online_game`, `join_online_game`, `host_local_game`, `join_local_game`
 - Display and UI: `capture_game_screenshot`, `set_window_state`, `close_game`, `get_screen`, `set_text`, `click_button`, `click_sequence`
@@ -88,7 +90,7 @@ The server writes readable console logs as `[HH:mm:ss] [Level] message`, using l
 
 Application logs cover startup, port fallback, WebSocket acceptance, registration/reconnection/disconnection, and command completion/error/timeout/transport failures. Routine queued, sent, and cancellation events are Debug-level; successful completions are Information-level, while actionable failures remain visible as warnings or errors. Command events include the instance, process, command ID, operation, elapsed time, outcome, and bounded payload/result summaries. RPC and Hazel summaries show target IDs, send options, typed scalar/vector fields, and bounded string values; SnapTo summaries show the network object ID and coordinates. Byte payload contents, credentials, code, chat/text contents, screenshot data, game log entries, and arbitrary inspection results remain omitted or redacted. Plugin error messages are sanitized and included to make failures actionable.
 
-`set_login_type` sets an itch client's default login type to `offline`, `itch` (initial default), or `epic`. `run_login_flow` uses that default unless the call specifies a type. Use `set_itch_token` with an itch key or `set_epic_token` with an Epic Games Account `access_token`, `id_token`, or `refresh_token`. The refresh-token flow signs in through EOS Auth before EOS Connect. Online login waits up to 15 seconds and handles supported first-sign-in, age verification, and friend-code prompts. Supply the account owner's real `dateOfBirth` in `yyyy-MM-dd` from 1901 through the previous UTC calendar year. The default is the user's supplied `2000-04-04`. Pass `null` to disable automatic submission. Check `loginReady` and `loginOverlayOpen` before entering a room. Restart a client before using it online after `set_login_type(force:true)` or `force_logout` interrupts an unfinished login.
+`set_login_type` sets an itch client's default login type to `offline`, `itch` (initial default), or `epic`. `run_login_flow` uses that default unless the call specifies a type. Use `set_itch_token` with an itch key or `set_epic_token` with an Epic Games Account `access_token`, `id_token`, or `refresh_token`. The refresh-token flow signs in through EOS Auth before EOS Connect. Online login waits up to 15 seconds and handles supported first-sign-in and friend-code prompts. Check `loginReady` and `loginOverlayOpen` before entering a room. Restart a client before using it online after `set_login_type(force:true)` or `force_logout` interrupts an unfinished login.
 
 `check_itch_ownership` reads the default first page of itch.io's owned keys through the system proxy and returns whether it contains Among Us (game ID 257677). It also returns false if the lookup fails or the credential lacks permission.
 

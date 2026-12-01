@@ -1,5 +1,4 @@
 using HarmonyLib;
-using UnityEngine;
 
 namespace AmongLLM.GamePlugin;
 
@@ -30,7 +29,7 @@ internal static class ItchStartupLogin
 
         if (!string.IsNullOrWhiteSpace(__instance.GetPlatformAuthToken())) return true;
 
-        Debug.Log("[AmongLLM] Skipping itch login because no saved token is available.");
+        Plugin.Logger.LogInfo("Skipping itch login because no saved token is available.");
         __instance.ContinueInOfflineMode();
         return false;
     }

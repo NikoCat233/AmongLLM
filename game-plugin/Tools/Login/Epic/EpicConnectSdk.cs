@@ -71,7 +71,7 @@ internal static class EpicConnectSdk
         var complete = (Action<LoginCallbackInfoInternal>)handle.Target!;
         handle.Free();
         try { complete(response); }
-        catch (Exception error) { UnityEngine.Debug.LogError($"[AmongLLM] Epic Connect callback failed ({error.GetType().Name})."); }
+        catch (Exception error) { Plugin.Logger.LogError($"Epic Connect callback failed ({error.GetType().Name})."); }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]

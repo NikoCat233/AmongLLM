@@ -49,25 +49,7 @@ public sealed partial class BridgeBehaviour
     }
 
     [HideFromIl2Cpp]
-    private IEnumerator RunLoginFlow(LoginType type, string? birthDate, bool requireCredential, Action<object?> setResult)
-    {
-        DateTime? dateOfBirth = type == LoginType.Offline ? null : LoginUiFlow.ParseBirthDate(birthDate);
-        LoginOnboarding.PendingBirthDate = dateOfBirth;
-        var flow = RunLoginFlowCore(type, dateOfBirth, requireCredential, setResult);
-        try
-        {
-            while (flow.MoveNext())
-                yield return flow.Current;
-        }
-        finally
-        {
-            LoginOnboarding.PendingBirthDate = null;
-            (flow as IDisposable)?.Dispose();
-        }
-    }
-
-    [HideFromIl2Cpp]
-    private IEnumerator RunLoginFlowCore(LoginType type, DateTime? dateOfBirth, bool requireCredential, Action<object?> setResult)
+    private IEnumerator RunLoginFlow(LoginType type, bool requireCredential, Action<object?> setResult)
     {
         EnsureItchClient();
         EnsureNotInRoom();
@@ -80,7 +62,7 @@ public sealed partial class BridgeBehaviour
         if (acceptedPrivacyPolicy)
         {
             policy.Close();
-            Debug.Log("[AmongLLM] Accepted the game's privacy policy during MCP login.");
+            Plugin.Logger.LogInfo("Accepted the game's privacy policy during MCP login.");
             while (policy && policy.gameObject.activeInHierarchy)
             {
                 if (offlineRequiresRestart) throw new InvalidOperationException("Login was interrupted. The client is offline.");
@@ -130,11 +112,11 @@ public sealed partial class BridgeBehaviour
         if (CanResume())
         {
             // Preserve submission flags when resuming this bridge's login.
-            loginAutomation!.SetBirthDate(dateOfBirth);
+            loginAutomation!.Resume();
         }
         else if (ObserveNativeItch())
         {
-            loginAutomation = new LoginAutomation(eos, dateOfBirth, type, credential);
+            loginAutomation = new LoginAutomation(eos, type, credential);
         }
         else
         {
@@ -150,7 +132,7 @@ public sealed partial class BridgeBehaviour
                 throw new InvalidOperationException("Call set_itch_token before starting an Itch login.");
             }
             var session = PrepareOnlineLogin(eos, type, credential);
-            loginAutomation = new LoginAutomation(eos, dateOfBirth, type, credential, session);
+            loginAutomation = new LoginAutomation(eos, type, credential, session);
             loginAutomation.PrepareNewLogin();
             // Do not use a previous account's friend code or continuance token.
             eos.FriendCode = null;

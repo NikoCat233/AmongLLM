@@ -25,8 +25,7 @@ internal sealed class SocketClient
     internal Task Completion => Volatile.Read(ref worker) ?? Task.CompletedTask;
 
     /// <param name="log">
-    /// The logger is invoked on the transport worker thread. The callback must enqueue
-    /// messages for main-thread logging instead of calling Unity APIs directly.
+    /// The logger is invoked on the transport worker thread and must be safe to call there.
     /// </param>
     public SocketClient(Action<JsonElement, SocketSession> onMessage, Action<string> log)
         : this(onMessage, log, new SocketClientOptions())

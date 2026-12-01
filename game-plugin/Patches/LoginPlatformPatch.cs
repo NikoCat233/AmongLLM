@@ -4,7 +4,7 @@ using HarmonyLib;
 namespace AmongLLM.GamePlugin;
 
 [HarmonyPatch(typeof(Constants), nameof(Constants.GetPlatformData))]
-internal static class LoginPlatformData
+internal static class LoginPlatformPatch
 {
     [HarmonyPostfix]
     private static void ApplyLoginPlatform(PlatformSpecificData __result)

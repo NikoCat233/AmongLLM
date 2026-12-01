@@ -13,8 +13,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="tests" />
-    <Compile Include="..\game-plugin\UnityWindow.cs" Link="UnityWindow.cs" />
-    <Compile Include="..\game-plugin\Login\LoginType.cs" Link="Login/LoginType.cs" />
+    <Compile Include="..\game-plugin\Tools\Window\UnityWindow.cs" Link="UnityWindow.cs" />
+    <Compile Include="..\game-plugin\Tools\Login\LoginType.cs" Link="Login/LoginType.cs" />
   </ItemGroup>
 
   <ItemGroup>

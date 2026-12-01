@@ -13,7 +13,6 @@ internal sealed class LoginAutomation
     private readonly LoginCredential credential;
     private readonly LoginUiFlow flow = new();
     private readonly OnlineLoginSession? session;
-    private DateTime? dateOfBirth;
     private bool friendCodeRejected;
     private int friendCodeAttempts;
     private bool friendCodeOutcomeUnknown;
@@ -21,11 +20,10 @@ internal sealed class LoginAutomation
     public string? Failure => session?.Failure;
     public LoginType LoginType { get; }
 
-    public LoginAutomation(EOSManager eos, DateTime? dateOfBirth, LoginType loginType,
+    public LoginAutomation(EOSManager eos, LoginType loginType,
         LoginCredential credential, OnlineLoginSession? session = null)
     {
         this.eos = eos;
-        this.dateOfBirth = dateOfBirth;
         this.credential = credential;
         LoginType = loginType;
         this.session = session;
@@ -35,9 +33,8 @@ internal sealed class LoginAutomation
         eos && current && eos.Pointer == current.Pointer && LoginType == loginType &&
         Failure == null && this.credential == credential;
 
-    public void SetBirthDate(DateTime? value)
+    public void Resume()
     {
-        dateOfBirth = value;
         if (friendCodeRejected) friendCodeAttempts = 0;
     }
 
@@ -89,11 +86,8 @@ internal sealed class LoginAutomation
             FriendCodePrompt: Visible(friend), FriendCodeSaved: friend && Visible(friend.SuccessMessage),
             Finished: finished, LoggedIn: loggedIn, HasFriendCode: !string.IsNullOrWhiteSpace(eos.FriendCode),
             RequiresFriendCode: eos.IsFriendsListAllowed(), RequiresParent: parent, Failed: failed);
-        switch (flow.Advance(state, dateOfBirth.HasValue))
+        switch (flow.Advance(state))
         {
-            case LoginUiAction.SubmitBirthDate:
-                LoginOnboarding.SubmitBirthDate(age, dateOfBirth!.Value);
-                break;
             case LoginUiAction.SignIn:
                 signIn.signInButton.OnClick.Invoke();
                 break;
