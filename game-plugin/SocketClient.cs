@@ -129,7 +129,8 @@ internal sealed class SocketClient
         capabilities = new[]
         {
             "capture_screenshot", "get_game_status", "get_screen", "click_button", "click_sequence",
-            "get_account_info", "force_logout", "set_itch_token", "login_with_itch_token", "send_chat_message", "send_hazel_message",
+            "get_account_info", "force_logout", "set_itch_token", "login_with_itch_token", "set_login_type",
+            "set_epic_token", "login_with_epic_token", "run_login_flow", "send_chat_message", "send_hazel_message",
             "snap_to", "list_net_objects", "read_net_object_properties", "write_net_object_property",
             "execute_csharp", "list_loaded_mods", "send_rpc", "read_game_logs", "set_text",
             "list_game_servers", "set_game_server", "host_game", "join_game", "host_local_game", "join_local_game", "get_room_status"

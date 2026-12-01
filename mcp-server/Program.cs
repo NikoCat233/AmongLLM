@@ -34,16 +34,15 @@ static WebApplication BuildApp(string[] args, int port)
     builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, port));
     builder.Services.AddSingleton<GameInstanceRegistry>();
     builder.Services.AddMcpServer(options => options.ServerInstructions = """
-        Keep the game window in the foreground by default. Use set_window_state only when the user requests a change.
-        Use list_instances and get_game_status to identify instances and check loginReady and loginOverlayOpen.
-        While login is pending, use instance discovery, status, read_game_logs, and the Itch token tools.
-        Wait up to 15 seconds for login. Use set_itch_token followed by login_with_itch_token for an Itch API key supplied by the user.
-        When testing one or more clients exclusively in LocalGame, force_logout can end an unfinished login. Restart a forced-offline client before online use. Confirm loginOverlayOpen is false before entering a room.
-        Use host_local_game and join_local_game to enter LocalGame directly by UDP port and host IPv4 address.
-        After host_game, wait a few seconds before join_game. The server needs time to synchronize the new room and may return GameNotFound if queried too early.
+        Keep the game in the foreground unless the user requests a change.
+        Select a client with list_instances. Before joining a room, check loginReady and loginOverlayOpen with get_game_status.
+        For LocalGame, an unfinished login can be interrupted to enter offline mode. Restart that client before signing in online.
+        Official servers require itch ownership of Among Us. On NotAuthorized, use check_itch_ownership.
+        Across the three official regions, each PUID can occupy one room at a time. Private servers allow simultaneous logins.
         """)
         .WithHttpTransport()
         .WithTools<GameTools>()
+        .WithTools<ItchOwnershipTools>()
         .WithEmptyResourceDiscovery();
 
     var app = builder.Build();

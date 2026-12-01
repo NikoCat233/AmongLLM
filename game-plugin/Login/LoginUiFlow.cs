@@ -12,7 +12,7 @@ internal sealed record LoginUiState(
 
 // Decisions are independent of Unity so repeated frames, backend waits and
 // prompt ordering can be tested without submitting real account requests.
-internal sealed class ItchLoginFlow
+internal sealed class LoginUiFlow
 {
     public const string DefaultDateOfBirth = "2000-04-04"; // Date explicitly supplied by the operator.
     private bool ageSubmitted;
@@ -48,7 +48,7 @@ internal sealed class ItchLoginFlow
         {
             Stage = "age verification";
             if (!hasBirthDate)
-                throw new InvalidOperationException("Age verification requires dateOfBirth (the account owner's actual date, yyyy-MM-dd). Retry with the same Itch token to resume this login.");
+                throw new InvalidOperationException("Age verification requires dateOfBirth (the account owner's actual date, yyyy-MM-dd). Retry with the same credential to resume this login.");
             if (ageSubmitted) return LoginUiAction.Wait;
             if (ageSubmissions >= 3)
                 throw new InvalidOperationException("The game repeatedly requested age verification after three submissions. Inspect the account dialog before retrying.");

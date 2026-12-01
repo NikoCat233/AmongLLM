@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using AmongLLM.Login;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -55,7 +56,7 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "host_game", Destructive = true)]
-    [Description("Create an online game on the selected region through PSManager.CreateGame. First call list_game_servers and set_game_server. Returns the resulting room code when creation completes.")]
+    [Description("Create an online room and return its code. First call list_game_servers and set_game_server.")]
     public static async Task<string> HostGame(
         [Description("Registered game instance GUID.")] string instanceId,
         GameInstanceRegistry registry,
@@ -68,7 +69,7 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "join_game", Destructive = true)]
-    [Description("Join an online room by code. Pass a serverIndex or serverUrl to query a specific server. With neither, or when the index no longer exists, use the game's FindGameByCode search. After host_game, wait a few seconds for the server to synchronize the room before calling join_game.")]
+    [Description("Join by room code. Omit the server to search automatically. Wait a few seconds after hosting a new room.")]
     public static async Task<string> JoinGame(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Human-readable Among Us room code.")] string gameCode,
@@ -122,7 +123,7 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "get_room_status", ReadOnly = true)]
-    [Description("Return current room details and all clients sorted by client ID, including identity, player info, outfits, position, role, death and host status.")]
+    [Description("Get room details and player states, sorted by client ID.")]
     public static async Task<string> GetRoomStatus(
         [Description("Registered game instance GUID.")] string instanceId,
         GameInstanceRegistry registry,
@@ -162,7 +163,7 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "set_window_state", Destructive = true)]
-    [Description("Show and foreground, restore, or minimize a registered Among Us window. Keep the game window in the foreground by default. Change its window state only when the user requests it.")]
+    [Description("Change the game window state at the user's request.")]
     public static string SetWindowState(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("One of: foreground, restore, background.")] string state,
@@ -221,7 +222,7 @@ public sealed class GameTools
         JsonSerializer.Serialize(await Dispatch(registry, instanceId, "get_screen", new { filter }, DefaultTimeout, null, cancellationToken), Json);
 
     [McpServerTool(Name = "set_text", Destructive = true)]
-    [Description("Set text in the currently active game text control identified by get_screen. The plugin revalidates the screen and control before writing.")]
+    [Description("Set text in an active input identified by get_screen.")]
     public static async Task<string> SetText(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Screen snapshot ID returned by get_screen.")] string screenId,
@@ -237,7 +238,7 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "click_button", Destructive = true)]
-    [Description("Click one currently visible button by ID and screen snapshot ID. The plugin revalidates the target before dispatch.")]
+    [Description("Click a visible button identified by get_screen.")]
     public static async Task<string> ClickButton(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Button ID returned by get_screen.")] string buttonId,
@@ -247,7 +248,7 @@ public sealed class GameTools
         JsonSerializer.Serialize(await Dispatch(registry, instanceId, "click_button", new { buttonId, screenId }, DefaultTimeout, null, cancellationToken), Json);
 
     [McpServerTool(Name = "click_sequence", Destructive = true)]
-    [Description("Run ordered click, fixed-wait, and wait-for-button steps. Specify each click/waitForButton step's timeoutMs explicitly when choosing how long an absent button may be awaited; omitted timeoutMs defaults to 5000 ms. A missing button stops the sequence at that bound. Selectors are resolved again at execution time.")]
+    [Description("Run UI steps in order. A button timeout stops the sequence.")]
     public static async Task<string> ClickSequence(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Ordered steps: {kind:'click',selector:{...},timeoutMs:5000}, {kind:'wait',milliseconds:n}, or {kind:'waitForButton',selector:{...},timeoutMs:5000}. Per-button timeout range: 1..60000 ms; default 5000 ms.")] JsonElement steps,
@@ -298,7 +299,7 @@ public sealed class GameTools
         JsonSerializer.Serialize(await Dispatch(registry, instanceId, "force_logout", new { }, DefaultTimeout, null, cancellationToken), Json);
 
     [McpServerTool(Name = "set_itch_token", Destructive = true)]
-    [Description("Store an Itch API key in the selected game process for a subsequent login_with_itch_token call. This also works with an isolated AppData directory.")]
+    [Description("Set the itch API key for this client session.")]
     public static async Task<string> SetItchToken(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Itch API key supplied by the user. Keep this value out of logs and replies.")] string platformAuthToken,
@@ -313,27 +314,88 @@ public sealed class GameTools
     }
 
     [McpServerTool(Name = "login_with_itch_token", Destructive = true)]
-    [Description("Start or resume login using the key from set_itch_token. Automatically handles supported account-creation, age verification, and friend-code prompts. Waits up to 15 seconds for login and overlay closure.")]
+    [Description("Sign in with the itch key from set_itch_token.")]
     public static async Task<string> LoginWithItchToken(
         [Description("Registered game instance GUID.")] string instanceId,
         GameInstanceRegistry registry,
         CancellationToken cancellationToken,
-        [Description("Actual date of birth for age verification, in yyyy-MM-dd. Defaults to the user's supplied 2000-04-04. Use null to disable automatic age submission.")] string? dateOfBirth = "2000-04-04")
+        [Description("Date of birth (yyyy-MM-dd). Pass null to handle age verification manually.")] string? dateOfBirth = "2000-04-04") =>
+        await DispatchLogin(registry, instanceId, "login_with_itch_token", dateOfBirth, null, cancellationToken);
+
+    [McpServerTool(Name = "set_login_type", Destructive = true)]
+    [Description("Select the default login type for this itch client.")]
+    public static async Task<string> SetLoginType(
+        [Description("Registered game instance GUID.")] string instanceId,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("Login type: " + LoginTypeNames.Options + ".")] string loginType = LoginTypeNames.Default,
+        [Description("Interrupt an unfinished login and transition offline immediately. Restart an interrupted client before online login.")] bool force = false)
     {
-        if (dateOfBirth is not null && !IsSupportedDateOfBirth(dateOfBirth))
+        ParseLoginType(loginType);
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "set_login_type",
+            new { loginType, force }, DefaultTimeout, null, cancellationToken), Json);
+    }
+
+    [McpServerTool(Name = "set_epic_token", Destructive = true)]
+    [Description("Set the Epic Games Account token for this itch client.")]
+    public static async Task<string> SetEpicToken(
+        [Description("Registered game instance GUID.")] string instanceId,
+        [Description("Epic Games Account access, ID, or refresh token. Keep this credential out of logs and replies.")] string epicToken,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("One of access_token, id_token, or refresh_token.")] string tokenType = "access_token")
+    {
+        if (string.IsNullOrWhiteSpace(epicToken) || epicToken.Length > 8192)
+            throw new McpException("epicToken must contain 1 to 8192 characters.");
+        if (tokenType is not ("access_token" or "id_token" or "refresh_token"))
+            throw new McpException("tokenType must be access_token, id_token, or refresh_token.");
+
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "set_epic_token",
+            new { epicToken, tokenType }, DefaultTimeout, null, cancellationToken), Json);
+    }
+
+    [McpServerTool(Name = "login_with_epic_token", Destructive = true)]
+    [Description("Sign in with the Epic token from set_epic_token.")]
+    public static async Task<string> LoginWithEpicToken(
+        [Description("Registered game instance GUID.")] string instanceId,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("Date of birth (yyyy-MM-dd). Pass null to handle age verification manually.")] string? dateOfBirth = "2000-04-04") =>
+        await DispatchLogin(registry, instanceId, "login_with_epic_token", dateOfBirth, null, cancellationToken);
+
+    [McpServerTool(Name = "run_login_flow", Destructive = true)]
+    [Description("Run the selected login flow on an itch client. Omit loginType to use the configured default (initially itch).")]
+    public static async Task<string> RunLoginFlow(
+        [Description("Registered game instance GUID.")] string instanceId,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("Optional override for this call: " + LoginTypeNames.Options + ".")] string? loginType = null,
+        [Description("Date of birth (yyyy-MM-dd). Pass null to handle age verification manually.")] string? dateOfBirth = "2000-04-04")
+    {
+        return await DispatchLogin(registry, instanceId, "run_login_flow", dateOfBirth, loginType, cancellationToken);
+    }
+
+    private static async Task<string> DispatchLogin(GameInstanceRegistry registry, string instanceId, string operation,
+        string? dateOfBirth, string? loginType, CancellationToken cancellationToken)
+    {
+        LoginType? type = loginType == null ? null : ParseLoginType(loginType);
+        if (type != LoginType.Offline && dateOfBirth is not null && !IsSupportedDateOfBirth(dateOfBirth))
             throw new McpException("dateOfBirth must be a valid real date formatted yyyy-MM-dd, from 1901 through last year in UTC.");
 
-        var result = await Dispatch(registry, instanceId, "login_with_itch_token",
-            new { dateOfBirth }, TimeSpan.FromSeconds(16), null, cancellationToken);
+        object payload = loginType == null ? new { dateOfBirth } : new { dateOfBirth, loginType };
+        var result = await Dispatch(registry, instanceId, operation, payload, TimeSpan.FromSeconds(16), null, cancellationToken);
         return JsonSerializer.Serialize(result, Json);
     }
+
+    private static LoginType ParseLoginType(string loginType) =>
+        LoginTypeNames.TryParse(loginType, out var type) ? type : throw new McpException(LoginTypeNames.InvalidTypeMessage);
 
     private static bool IsSupportedDateOfBirth(string value) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) &&
         date.Year is >= 1901 && date.Year <= DateTime.UtcNow.Year - 1;
 
     [McpServerTool(Name = "send_chat_message", Destructive = true)]
-    [Description("Send a chat message as the local player using the game's chat RPC.")]
+    [Description("Send chat as the local player.")]
     public static async Task<string> SendChatMessage(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Chat text to send.")] string message,
@@ -449,7 +511,7 @@ public sealed class GameTools
         JsonSerializer.Serialize(await Dispatch(registry, instanceId, "list_loaded_mods", new { }, LongTimeout, null, cancellationToken), Json);
 
     [McpServerTool(Name = "read_game_logs", ReadOnly = true)]
-    [Description("Read recent Unity and BepInEx log entries from the selected game. Use afterSequence for incremental reads; the server does not poll logs automatically.")]
+    [Description("Read Unity and BepInEx logs. Use afterSequence for incremental reads.")]
     public static async Task<string> ReadGameLogs(
         [Description("Registered game instance GUID.")] string instanceId,
         GameInstanceRegistry registry,

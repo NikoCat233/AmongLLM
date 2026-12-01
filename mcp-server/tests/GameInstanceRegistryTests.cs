@@ -424,14 +424,55 @@ public sealed class GameInstanceRegistryTests : IAsyncLifetime
         }
         await loginWithDate;
 
+        var epicToken = "test-epic-token-never-log";
+        var epicStore = GameTools.SetEpicToken(instanceId, epicToken, _registry, CancellationToken.None, "refresh_token");
+        var loginType = GameTools.SetLoginType(instanceId, _registry, CancellationToken.None, "epic", force: true);
+        var configuredLogin = GameTools.RunLoginFlow(instanceId, _registry, CancellationToken.None);
+        var offlineOverride = GameTools.RunLoginFlow(instanceId, _registry, CancellationToken.None, "offline");
+        var epicLogin = GameTools.LoginWithEpicToken(instanceId, _registry, CancellationToken.None);
+        var observed = new HashSet<string>();
+        for (int i = 0; i < 5; i++)
+        {
+            using var command = await ReceiveJsonAsync(client);
+            var operation = command.RootElement.GetProperty("operation").GetString();
+            var payload = command.RootElement.GetProperty("payload");
+            switch (operation)
+            {
+                case "set_epic_token":
+                    Assert.Equal(epicToken, payload.GetProperty("epicToken").GetString());
+                    Assert.Equal("refresh_token", payload.GetProperty("tokenType").GetString());
+                    break;
+                case "set_login_type":
+                    Assert.Equal("epic", payload.GetProperty("loginType").GetString());
+                    Assert.True(payload.GetProperty("force").GetBoolean());
+                    break;
+                case "run_login_flow" when payload.TryGetProperty("loginType", out var type):
+                    Assert.Equal("offline", type.GetString());
+                    operation = "offline_override";
+                    break;
+                case "run_login_flow":
+                case "login_with_epic_token":
+                    Assert.Equal("2000-04-04", payload.GetProperty("dateOfBirth").GetString());
+                    Assert.False(payload.TryGetProperty("epicToken", out _));
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unexpected operation {operation}");
+            }
+            Assert.True(observed.Add(operation));
+            await SendJsonAsync(client, new { type = "response", id = command.RootElement.GetProperty("id").GetString(), ok = true, result = new { success = true } });
+        }
+        await Task.WhenAll(epicStore, loginType, configuredLogin, offlineOverride, epicLogin);
+
         var authLogText = string.Join("\n", _logProvider.Entries
             .Where(entry => entry.Values.TryGetValue("Operation", out var operation) &&
-                operation is "set_itch_token" or "login_with_itch_token")
+                operation is "set_itch_token" or "login_with_itch_token" or "set_epic_token" or "login_with_epic_token" or "run_login_flow")
             .SelectMany(entry => entry.Values.Values.Select(value => value?.ToString() ?? "").Append(entry.Message)));
         Assert.DoesNotContain(apiKey, authLogText, StringComparison.Ordinal);
+        Assert.DoesNotContain(epicToken, authLogText, StringComparison.Ordinal);
         Assert.DoesNotContain(dateOfBirth, authLogText, StringComparison.Ordinal);
         Assert.DoesNotContain("2000-04-04", authLogText, StringComparison.Ordinal);
         Assert.DoesNotContain("platformAuthToken", authLogText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("epicToken", authLogText, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("dateOfBirth", authLogText, StringComparison.OrdinalIgnoreCase);
     }
 

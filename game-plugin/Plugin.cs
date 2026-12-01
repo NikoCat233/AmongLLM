@@ -5,12 +5,14 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using AmongLLM.Login;
 using AmongUs.Data;
 using AmongUs.GameOptions;
 using BepInEx;
 using BepInEx.Bootstrap;
 using BepInEx.Unity.IL2CPP;
 using BepInEx.Unity.IL2CPP.Utils.Collections;
+using HarmonyLib;
 using Hazel;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.Attributes;
@@ -35,6 +37,13 @@ public sealed class Plugin : BasePlugin
         RuntimeLogs.Install();
         RuntimeInfo.PlatformType = Constants.GetPlatformType().ToString();
         RuntimeInfo.GameVersion = Application.version;
+        new Harmony(PluginGuid + ".menu").CreateClassProcessor(typeof(PlayerParticlesLocalTime)).Patch();
+        if (RuntimeInfo.PlatformType == nameof(Platforms.StandaloneItch))
+        {
+            var harmony = new Harmony(PluginGuid + ".login");
+            harmony.CreateClassProcessor(typeof(ItchStartupLogin)).Patch();
+            harmony.CreateClassProcessor(typeof(LoginPlatformData)).Patch();
+        }
         AddComponent<BridgeBehaviour>();
         Log.LogInfo($"AmongLLM loaded for {RuntimeInfo.GameVersion} ({RuntimeInfo.PlatformType}).");
     }
@@ -54,6 +63,7 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
     private const int MaxStringLength = 8192;
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly ConcurrentQueue<CommandWork> commands = new();
+    private readonly ConcurrentQueue<CommandWork> loginInterrupts = new();
     private readonly ConcurrentQueue<string> logMessages = new();
     private readonly ConcurrentDictionary<string, CommandWork> pending = new();
     private UnityThreadContext? scriptContext;
@@ -64,7 +74,6 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
     private float nextHeartbeat;
     private long heartbeatSequence;
     private string? lastScreenId;
-    private ItchLoginAutomation? itchLogin;
 
     public BridgeBehaviour(IntPtr pointer) : base(pointer) { }
 
@@ -105,7 +114,12 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
             });
         }
 
-        if (!commandRunning && commands.TryDequeue(out CommandWork? work))
+        if (loginInterrupts.TryDequeue(out CommandWork? interrupt))
+        {
+            Interlocked.Decrement(ref queuedCommands);
+            StartCoroutine(ExecuteWork(interrupt, interruptsLogin: true).WrapToIl2Cpp());
+        }
+        else if (!commandRunning && commands.TryDequeue(out CommandWork? work))
         {
             Interlocked.Decrement(ref queuedCommands);
             commandRunning = true;
@@ -140,11 +154,14 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
         }
         var work = new CommandWork(id, operation, payload, deadline, session);
         if (!pending.TryAdd(id, work)) { Interlocked.Decrement(ref queuedCommands); return; }
-        commands.Enqueue(work);
+        if (operation == "set_login_type" && GetProperty(payload, "force") is { ValueKind: JsonValueKind.True })
+            loginInterrupts.Enqueue(work);
+        else
+            commands.Enqueue(work);
     }
 
     [HideFromIl2Cpp]
-    private IEnumerator ExecuteWork(CommandWork work)
+    private IEnumerator ExecuteWork(CommandWork work, bool interruptsLogin = false)
     {
         object? result = null;
         string? errorCode = null;
@@ -194,7 +211,11 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
         finally
         {
             try { (operation as IDisposable)?.Dispose(); }
-            finally { pending.TryRemove(work.Id, out _); commandRunning = false; }
+            finally
+            {
+                pending.TryRemove(work.Id, out _);
+                if (!interruptsLogin) commandRunning = false;
+            }
         }
     }
 
@@ -202,8 +223,9 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
     private IEnumerator? BuildOperation(CommandWork work, Action<object?> setResult)
     {
         JsonElement p = work.Payload;
-        if (!IsLoginReady() && work.Operation is not ("get_game_status" or "read_game_logs" or "force_logout" or "set_itch_token" or "login_with_itch_token"))
-            throw new InvalidOperationException("The login flow is not complete or its overlay is still open. Wait for login, read logs, use the Itch token tools, or use force_logout for LocalGame testing.");
+        if (!IsLoginReady() && work.Operation is not ("get_game_status" or "read_game_logs" or "force_logout" or
+            "set_itch_token" or "set_epic_token" or "set_login_type" or "run_login_flow" or "login_with_itch_token" or "login_with_epic_token"))
+            throw new InvalidOperationException("The login flow is not complete or its overlay is still open. Wait for login, read logs, or use the login tools.");
         if (localGameOnly && work.Operation is "host_game" or "join_game")
             throw new InvalidOperationException("This client was forced offline for LocalGame testing. Restart it and complete a normal login before using online rooms.");
         switch (work.Operation)
@@ -255,9 +277,23 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
             case "set_itch_token":
                 setResult(SetItchToken(GetString(p, "platformAuthToken")));
                 return null;
+            case "set_login_type":
+                setResult(SetLoginType(ParseLoginType(GetStringOrNull(p, "loginType") ?? LoginTypeNames.Default), GetBool(p, "force")));
+                return null;
+            case "set_epic_token":
+                setResult(SetEpicToken(GetString(p, "epicToken"), GetStringOrNull(p, "tokenType") ?? "access_token"));
+                return null;
             case "login_with_itch_token":
-                return LoginWithItchToken(
-                    p.TryGetProperty("dateOfBirth", out var birthDate) ? birthDate.GetString() : ItchLoginFlow.DefaultDateOfBirth, setResult);
+            case "login_with_epic_token":
+            case "run_login_flow":
+                return RunLoginFlow(work.Operation switch
+                    {
+                        "login_with_itch_token" => LoginType.Itch,
+                        "login_with_epic_token" => LoginType.Epic,
+                        _ => GetStringOrNull(p, "loginType") is { } requestedType ? ParseLoginType(requestedType) : loginType
+                    },
+                    p.TryGetProperty("dateOfBirth", out var birthDate) ? birthDate.GetString() : LoginUiFlow.DefaultDateOfBirth,
+                    requireCredential: work.Operation == "login_with_itch_token", setResult);
             case "send_chat_message":
                 setResult(SendChatMessage(GetString(p, "message")));
                 return null;
@@ -333,7 +369,9 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
             platformType = Constants.GetPlatformType().ToString(),
             loginReady = IsLoginReady(),
             loginOverlayOpen = IsLoginOverlayOpen(),
+            loginType = loginType.ToWireName(),
             localGameOnly,
+            offlineRequiresRestart,
             scene = SceneManager.GetActiveScene().name,
             frame = Time.frameCount,
             isFocused = Application.isFocused,

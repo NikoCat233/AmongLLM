@@ -1,4 +1,5 @@
 using System.Globalization;
+using AmongLLM.Login;
 using AmongUs.Data;
 using Assets.InnerNet;
 using UnityEngine;
@@ -7,24 +8,33 @@ namespace AmongLLM.GamePlugin;
 
 // Only advanced by the owning MCP coroutine. No global patches or background
 // clicks survive command cancellation, disconnect, timeout or completion.
-internal sealed class ItchLoginAutomation
+internal sealed class LoginAutomation
 {
     private readonly EOSManager eos;
-    private readonly ItchLoginFlow flow = new();
+    private readonly LoginCredential credential;
+    private readonly LoginUiFlow flow = new();
+    private readonly OnlineLoginSession? session;
     private DateTime? dateOfBirth;
     private bool friendCodeRejected;
     private int friendCodeAttempts;
     private bool friendCodeOutcomeUnknown;
-    public string Stage => flow.Stage;
+    public string Stage => session?.Stage ?? flow.Stage;
+    public string? Failure => session?.Failure;
+    public LoginType LoginType { get; }
 
-    public ItchLoginAutomation(EOSManager eos, DateTime? dateOfBirth)
+    public LoginAutomation(EOSManager eos, DateTime? dateOfBirth, LoginType loginType,
+        LoginCredential credential, OnlineLoginSession? session = null)
     {
         this.eos = eos;
         this.dateOfBirth = dateOfBirth;
+        this.credential = credential;
+        LoginType = loginType;
+        this.session = session;
     }
 
-    public bool CanResume(EOSManager current, string token) => eos && current && eos.Pointer == current.Pointer
-        && string.Equals(eos.platformAuthToken, token, StringComparison.Ordinal);
+    public bool CanResume(EOSManager current, LoginType loginType, LoginCredential credential) =>
+        eos && current && eos.Pointer == current.Pointer && LoginType == loginType &&
+        Failure == null && this.credential == credential;
 
     public void SetBirthDate(DateTime? value)
     {
