@@ -1,4 +1,3 @@
-using System.Globalization;
 using AmongLLM.Login;
 using AmongUs.Data;
 using Assets.InnerNet;
@@ -93,17 +92,7 @@ internal sealed class LoginAutomation
         switch (flow.Advance(state, dateOfBirth.HasValue))
         {
             case LoginUiAction.SubmitBirthDate:
-                var date = dateOfBirth!.Value;
-                age.Year = date.Year;
-                age.Month = date.Month;
-                age.Day = date.Day;
-                age.yearText.text = date.Year.ToString(CultureInfo.InvariantCulture);
-                age.monthText.text = translations.GetMonthStringViaNumber(date.Month);
-                age.dayText.text = date.Day.ToString(CultureInfo.InvariantCulture);
-                // Keep the native date validation, save and transition behavior.
-                age.GoToVerify();
-                if (age.ShakeIfInvalid()) throw new InvalidOperationException("The game's age screen rejected dateOfBirth.");
-                age.Close();
+                LoginOnboarding.SubmitBirthDate(age, dateOfBirth!.Value);
                 break;
             case LoginUiAction.SignIn:
                 signIn.signInButton.OnClick.Invoke();

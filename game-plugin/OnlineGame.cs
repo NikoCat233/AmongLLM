@@ -2,6 +2,7 @@ using System.Collections;
 using System.Text;
 using System.Text.Json;
 using AmongUs.Data;
+using AmongUs.GameOptions;
 using Il2CppInterop.Runtime.Attributes;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using Il2CppInterop.Runtime.InteropTypes;
@@ -13,7 +14,8 @@ namespace AmongLLM.GamePlugin;
 public sealed partial class BridgeBehaviour
 {
     [HideFromIl2Cpp]
-    private IEnumerator JoinGame(CommandWork work, string gameCode, int? serverIndex, string? serverUrl, Action<object?> setResult)
+    private IEnumerator RunOnlineRoomAction(CommandWork work, string? gameCode, string? modeName,
+        int? serverIndex, string? serverUrl, Action<object?> setResult)
     {
         if (serverIndex.HasValue && !string.IsNullOrWhiteSpace(serverUrl))
             throw new InvalidOperationException("Specify either serverIndex or serverUrl, not both.");
@@ -52,21 +54,37 @@ public sealed partial class BridgeBehaviour
             }
         }
 
-        if (targetUrl == null)
+        if (targetUrl != null)
+            return RunOnlineRoomActionOnServer(work, gameCode, modeName, targetRegion!, targetServer!, targetUrl, setResult);
+        if (gameCode != null)
             return JoinGame(work, gameCode, setResult);
-        return JoinGameOnServer(work, gameCode, targetRegion!, targetServer!, targetUrl, setResult);
+        if (serverIndex.HasValue)
+            throw new InvalidOperationException("serverIndex is not in the current server list; call list_game_servers again.");
+        return HostGame(work, modeName!, setResult);
     }
 
     [HideFromIl2Cpp]
-    private IEnumerator JoinGameOnServer(CommandWork work, string gameCode, IRegionInfo targetRegion,
-        ServerInfo targetServer, Uri targetUrl, Action<object?> setResult)
+    private IEnumerator RunOnlineRoomActionOnServer(CommandWork work, string? gameCode, string? modeName,
+        IRegionInfo targetRegion, ServerInfo targetServer, Uri targetUrl, Action<object?> setResult)
     {
         EnsureRoomActionReady();
-        if (gameCode.Length is not (4 or 6) || gameCode.Any(c => c is < 'A' or > 'Z'))
-            throw new InvalidOperationException("gameCode must contain four or six ASCII letters.");
-        int gameId = GameCode.GameNameToInt(gameCode);
-        if (gameId is 0 or -1 || !string.Equals(GameCode.IntToGameName(gameId), gameCode, StringComparison.Ordinal))
-            throw new InvalidOperationException("gameCode is not a valid Among Us room code.");
+        bool hosting = gameCode == null;
+        int gameId = 0;
+        GameModes gameMode = GameModes.Normal;
+        if (hosting)
+        {
+            if (!Enum.TryParse(modeName, ignoreCase: false, out gameMode) ||
+                gameMode is not (GameModes.Normal or GameModes.HideNSeek))
+                throw new InvalidOperationException("gameMode must be Normal or HideNSeek.");
+        }
+        else
+        {
+            if (gameCode!.Length is not (4 or 6) || gameCode.Any(c => c is < 'A' or > 'Z'))
+                throw new InvalidOperationException("gameCode must contain four or six ASCII letters.");
+            gameId = GameCode.GameNameToInt(gameCode);
+            if (gameId is 0 or -1 || !string.Equals(GameCode.IntToGameName(gameId), gameCode, StringComparison.Ordinal))
+                throw new InvalidOperationException("gameCode is not a valid Among Us room code.");
+        }
         if (!DestroyableSingleton<HttpMatchmakerManager>.InstanceExists)
             throw new InvalidOperationException("HttpMatchmakerManager is not ready.");
 
@@ -83,11 +101,15 @@ public sealed partial class BridgeBehaviour
         });
 
         string matchmakerToken = "";
-        string listingJson = "";
+        string roomResponse = "";
+        string roomPath = hosting ? "api/games" : $"api/games/{gameId}";
+        if (hosting && !string.IsNullOrWhiteSpace(targetRegion.TargetServer))
+            roomPath += $"?targetServer={GameCode.GameNameToInt("QQ" + targetRegion.TargetServer)}";
         for (int stage = 0; stage < 2; stage++)
         {
-            string path = stage == 0 ? "api/user" : $"api/games/{gameId}";
-            var request = new UnityWebRequest(new Uri(new Uri(baseUrl), path).AbsoluteUri, stage == 0 ? "POST" : "GET")
+            string path = stage == 0 ? "api/user" : roomPath;
+            string method = stage == 0 ? "POST" : hosting ? "PUT" : "GET";
+            var request = new UnityWebRequest(new Uri(new Uri(baseUrl), path).AbsoluteUri, method)
             {
                 downloadHandler = new DownloadHandlerBuffer(),
                 redirectLimit = 0
@@ -99,6 +121,8 @@ public sealed partial class BridgeBehaviour
                     request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(requestBody));
                     request.SetRequestHeader("Content-Type", "application/json");
                 }
+                else if (hosting)
+                    request.uploadHandler = new UploadHandlerRaw(new byte[1]);
                 request.SetRequestHeader("Accept", stage == 0 ? "text/plain" : "application/json");
                 request.SetRequestHeader("Authorization", "Bearer " + (stage == 0 ? eos.UserIDToken : matchmakerToken));
                 request.SendWebRequest();
@@ -110,9 +134,9 @@ public sealed partial class BridgeBehaviour
                 ValidateWork(work);
                 if (request.error != null || request.responseCode < 200 || request.responseCode >= 300)
                 {
-                    if (stage == 1 && request.responseCode == 404)
+                    if (stage == 1 && !hosting && request.responseCode == 404)
                         throw new InvalidOperationException("GameNotFound on the specified server (HTTP 404).");
-                    throw new InvalidOperationException($"The specified server rejected {(stage == 0 ? "authentication" : "game lookup")} (HTTP {request.responseCode}).");
+                    throw new InvalidOperationException($"The specified server rejected {(stage == 0 ? "authentication" : hosting ? "host server selection" : "game lookup")} (HTTP {request.responseCode}).");
                 }
                 if (stage == 0)
                 {
@@ -120,7 +144,7 @@ public sealed partial class BridgeBehaviour
                     if (string.IsNullOrWhiteSpace(matchmakerToken))
                         throw new InvalidOperationException("The specified server returned an empty matchmaking token.");
                 }
-                else listingJson = request.downloadHandler.text;
+                else roomResponse = request.downloadHandler.text;
             }
             finally
             {
@@ -129,29 +153,33 @@ public sealed partial class BridgeBehaviour
             }
         }
 
-        HttpMatchmakerManager.FindGameByCodeResponse response;
-        try
+        GameListing? listing = null;
+        HttpMatchmakerManager.HostServer? hostServer = null;
+        var jsonSettings = DestroyableSingleton<HttpMatchmakerManager>.Instance.jsonSettings;
+        if (hosting)
         {
-            response = Newtonsoft.Json.JsonConvert.DeserializeObject<HttpMatchmakerManager.FindGameByCodeResponse>(
-                listingJson, DestroyableSingleton<HttpMatchmakerManager>.Instance.jsonSettings);
+            hostServer = Newtonsoft.Json.JsonConvert.DeserializeObject<HttpMatchmakerManager.HostServer>(roomResponse, jsonSettings);
+            if (hostServer == null || string.IsNullOrWhiteSpace(hostServer.Ip) || hostServer.Port == 0)
+                throw new InvalidOperationException("The specified server returned no usable host endpoint.");
         }
-        catch (Exception)
+        else
         {
-            throw new InvalidOperationException("The specified server returned an invalid game listing.");
-        }
-        if (response == null || response.Game == null || response.Game.GameId != gameId || response.Game.Port == 0)
-        {
-            if (response?.Errors is { Count: > 0 } && response.Errors[0].Reason == DisconnectReasons.GameNotFound)
-                throw new InvalidOperationException("GameNotFound on the specified server.");
-            throw new InvalidOperationException("The specified server returned no matching game listing.");
-        }
+            var response = Newtonsoft.Json.JsonConvert.DeserializeObject<HttpMatchmakerManager.FindGameByCodeResponse>(
+                roomResponse, jsonSettings);
+            listing = response?.Game;
+            if (listing == null || listing.GameId != gameId || listing.Port == 0)
+            {
+                if (response?.Errors is { Count: > 0 } && response.Errors[0].Reason == DisconnectReasons.GameNotFound)
+                    throw new InvalidOperationException("GameNotFound on the specified server.");
+                throw new InvalidOperationException("The specified server returned no matching game listing.");
+            }
 
-        var listing = response.Game;
-        if (listing.QuickChat == QuickChatModes.FreeChatOrQuickChat)
-        {
-            if (eos.IsFreechatAllowed()) DataManager.Settings.Multiplayer.ChatMode = QuickChatModes.FreeChatOrQuickChat;
+            if (listing.QuickChat == QuickChatModes.FreeChatOrQuickChat)
+            {
+                if (eos.IsFreechatAllowed()) DataManager.Settings.Multiplayer.ChatMode = QuickChatModes.FreeChatOrQuickChat;
+            }
+            else DataManager.Settings.Multiplayer.ChatMode = QuickChatModes.QuickChatOnly;
         }
-        else DataManager.Settings.Multiplayer.ChatMode = QuickChatModes.QuickChatOnly;
 
         var client = AmongUsClient.Instance;
         if (client.mode != MatchMakerModes.None) client.ExitGame(DisconnectReasons.ExitGame);
@@ -163,16 +191,27 @@ public sealed partial class BridgeBehaviour
         {
             manager.CurrentRegion = targetRegion;
             manager.CurrentUdpServer = targetServer;
-            StartCoroutine(client.CoJoinOnlineGameFromListing(listing, matchmakerToken));
+            if (hosting)
+            {
+                DataManager.Settings.Multiplayer.LastPlayedGameMode = gameMode;
+                client.NetworkMode = NetworkModes.OnlineGame;
+                StartCoroutine(client.CoConnectToGameServer(MatchMakerModes.HostAndClient, hostServer!.Ip, hostServer.Port, matchmakerToken));
+            }
+            else
+                StartCoroutine(client.CoJoinOnlineGameFromListing(listing!, matchmakerToken));
             while (true)
             {
                 ValidateWork(work);
                 client = AmongUsClient.Instance;
-                if (client && client.AmConnected && client.GameId == gameId && client.ClientId >= 0 &&
+                if (client && client.AmConnected && (hosting ? client.AmHost : client.GameId == gameId) && client.ClientId >= 0 &&
                     client.GameState is InnerNetClient.GameStates.Joined or InnerNetClient.GameStates.Started)
                 {
-                    setResult(new { joined = true, alreadyJoined = false, gameCode, gameId,
-                        clientId = client.ClientId, isHost = client.AmHost });
+                    if (hosting)
+                        setResult(new { created = true, gameCode = GameCode.IntToGameName(client.GameId), gameId = client.GameId,
+                            clientId = client.ClientId, server = targetRegion.Name, gameMode = gameMode.ToString() });
+                    else
+                        setResult(new { joined = true, alreadyJoined = false, gameCode, gameId,
+                            clientId = client.ClientId, isHost = client.AmHost });
                     yield break;
                 }
                 if (client && client.mode == MatchMakerModes.None && client.LastDisconnectReason != DisconnectReasons.Unknown)

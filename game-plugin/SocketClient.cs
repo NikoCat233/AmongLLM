@@ -69,7 +69,10 @@ internal sealed class SocketClient
                     {
                         string expectedServerId = await ProbeHealthAsync(port, stop.Token).ConfigureAwait(false);
                         socket = await ConnectSocketAsync(new Uri($"ws://127.0.0.1:{port}/game/ws"), stop.Token).ConfigureAwait(false);
-                        session = new SocketSession(socket, stop.Token, options.OutboundCapacity, options.MaxQueuedBytes, options.ServerSilenceTimeout, options.SilencePollInterval);
+                        session = new SocketSession(socket, stop.Token, options.OutboundCapacity, options.MaxQueuedBytes, options.ServerSilenceTimeout, options.SilencePollInterval)
+                        {
+                            ServerPort = port
+                        };
                         await session.RegisterAsync(
                             CreateRegistrationMessage(), InstanceId, expectedServerId, onMessage, options.RegistrationTimeout, stop.Token).ConfigureAwait(false);
 
@@ -128,12 +131,12 @@ internal sealed class SocketClient
         platformType = RuntimeInfo.PlatformType,
         capabilities = new[]
         {
-            "capture_screenshot", "get_game_status", "get_screen", "click_button", "click_sequence",
+            "capture_screenshot", "set_window_state", "get_game_status", "get_screen", "click_button", "click_sequence",
             "get_account_info", "force_logout", "set_itch_token", "login_with_itch_token", "set_login_type",
             "set_epic_token", "login_with_epic_token", "run_login_flow", "send_chat_message", "send_hazel_message",
             "snap_to", "list_net_objects", "read_net_object_properties", "write_net_object_property",
             "execute_csharp", "list_loaded_mods", "send_rpc", "read_game_logs", "set_text",
-            "list_game_servers", "set_game_server", "host_game", "join_game", "host_local_game", "join_local_game", "get_room_status"
+            "list_game_servers", "set_game_server", "host_online_game", "join_online_game", "host_local_game", "join_local_game", "get_room_status"
         }
     }, Json);
 
@@ -250,6 +253,7 @@ internal sealed class SocketSession : IDisposable
     private long queuedBytes;
     private int active;
 
+    public int ServerPort { get; init; }
     public bool IsActive => Volatile.Read(ref active) == 1 && !lifetime.IsCancellationRequested;
 
     internal SocketSession(WebSocket socket, CancellationToken parentToken, int outboundCapacity = 128,

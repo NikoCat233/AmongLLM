@@ -51,6 +51,24 @@ public sealed partial class BridgeBehaviour
     [HideFromIl2Cpp]
     private IEnumerator RunLoginFlow(LoginType type, string? birthDate, bool requireCredential, Action<object?> setResult)
     {
+        DateTime? dateOfBirth = type == LoginType.Offline ? null : LoginUiFlow.ParseBirthDate(birthDate);
+        LoginOnboarding.PendingBirthDate = dateOfBirth;
+        var flow = RunLoginFlowCore(type, dateOfBirth, requireCredential, setResult);
+        try
+        {
+            while (flow.MoveNext())
+                yield return flow.Current;
+        }
+        finally
+        {
+            LoginOnboarding.PendingBirthDate = null;
+            (flow as IDisposable)?.Dispose();
+        }
+    }
+
+    [HideFromIl2Cpp]
+    private IEnumerator RunLoginFlowCore(LoginType type, DateTime? dateOfBirth, bool requireCredential, Action<object?> setResult)
+    {
         EnsureItchClient();
         EnsureNotInRoom();
         if (!DestroyableSingleton<EOSManager>.InstanceExists || !DestroyableSingleton<AccountManager>.InstanceExists)
@@ -76,7 +94,6 @@ public sealed partial class BridgeBehaviour
             setResult(new { success = true, loginType = type.ToWireName(), localGameOnly, offlineRequiresRestart });
             yield break;
         }
-        DateTime? dateOfBirth = LoginUiFlow.ParseBirthDate(birthDate);
         if (offlineRequiresRestart)
             throw new InvalidOperationException("This client interrupted an unfinished native login. Restart it before logging in online.");
         if (type == LoginType.Epic && epicCredential.Token == null)

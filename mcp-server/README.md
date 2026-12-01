@@ -67,18 +67,18 @@ Typed fields support `bool`, `byte`, `sbyte`, `int16`, `uint16`, `int32`, `uint3
 ## Tools
 
 - Instance and state: `list_instances`, `get_game_status`, `get_room_status`
-- Servers and rooms: `list_game_servers`, `set_game_server`, `host_game`, `join_game`, `host_local_game`, `join_local_game`
-- Display and UI: `capture_game_screenshot`, `set_window_state`, `get_screen`, `set_text`, `click_button`, `click_sequence`
+- Servers and rooms: `list_game_servers`, `set_game_server`, `host_online_game`, `join_online_game`, `host_local_game`, `join_local_game`
+- Display and UI: `capture_game_screenshot`, `set_window_state`, `close_game`, `get_screen`, `set_text`, `click_button`, `click_sequence`
 - Account: `get_account_info`, `set_login_type`, `set_itch_token`, `set_epic_token`, `login_with_itch_token`, `login_with_epic_token`, `run_login_flow`, `force_logout`, `check_itch_ownership`
 - Game actions: `send_chat_message`, `send_rpc`, `send_hazel_message`, `snap_to`
 - Object and code inspection: `list_net_objects`, `read_net_object_properties`, `write_net_object_property`, `execute_csharp`
 - Diagnostics: `list_loaded_mods`, `read_game_logs`
 
-Before hosting an online room, select a region with `list_game_servers` and `set_game_server`, then call `host_game` with `Normal` (default) or `HideNSeek`. Wait a few seconds for the server to synchronize the room before calling `join_game`. Join accepts a four- or six-letter room code and either a `serverIndex` or a trusted matchmaking `serverUrl`. An omitted target or an unknown index uses the game's `FindGameByCode` search. A timed-out call has an unknown outcome. Check `get_room_status` or `get_game_status` before retrying.
+Both `host_online_game` and `join_online_game` accept either a `serverIndex` from `list_game_servers` or a trusted matchmaking `serverUrl`. With no target, hosting uses the selected region and joining searches by room code. An unknown join index also uses the game's room search. Hosting supports `Normal` (default) and `HideNSeek`. Wait a few seconds after hosting before joining by the four- or six-letter room code. A timed-out call has an unknown outcome. Check `get_room_status` or `get_game_status` before retrying.
 
 Use `host_local_game` and `join_local_game` for direct LocalGame tests. Both accept a UDP `port` (default 22023). Joining also takes the host IPv4 address as `ip`. The host call reports a port conflict to MCP.
 
-Keep the game window in the foreground by default. Call `set_window_state` only when the user requests a change. The result reports visibility, minimization, and whether Windows granted foreground focus.
+Keep the game window in the foreground by default. Call `set_window_state` only when the user requests a change. Pass `width` and `height` together to change resolution, or pass `fpsLimit` to cap FPS and disable VSync. Pass `title` to add text after the AmongLLM title prefix, or an empty string to clear it. The MCP registration suffix remains visible while connected. Omit `state` to keep the current window state. Use `close_game` to request a normal exit, including while login is pending.
 
 `get_room_status` reads the current `GameData` roster live. Its `players` array is sorted by `clientId`; each entry includes `isHost`, PUID, friend code, `playerId`, level, all available outfits, position when a PlayerControl exists, `roleType`, `isDead`, and a `playerInfo` summary. `playerInfoReady` is false while game data has not been created.
 

@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using AmongLLM.Login;
@@ -35,7 +34,7 @@ public sealed class GameTools
         JsonSerializer.Serialize(registry.GetInstance(instanceId), Json);
 
     [McpServerTool(Name = "list_game_servers", ReadOnly = true)]
-    [Description("List available regions with deterministic server indexes for the current list. Call this before set_game_server and host_game.")]
+    [Description("List available regions and their server indexes.")]
     public static async Task<string> ListGameServers(
         [Description("Registered game instance GUID.")] string instanceId,
         GameInstanceRegistry registry,
@@ -55,22 +54,25 @@ public sealed class GameTools
         return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "set_game_server", new { serverIndex }, DefaultTimeout, null, cancellationToken), Json);
     }
 
-    [McpServerTool(Name = "host_game", Destructive = true)]
-    [Description("Create an online room and return its code. First call list_game_servers and set_game_server.")]
-    public static async Task<string> HostGame(
+    [McpServerTool(Name = "host_online_game", Destructive = true)]
+    [Description("Create an online room and return its code. Omit the server to use the selected region.")]
+    public static async Task<string> HostOnlineGame(
         [Description("Registered game instance GUID.")] string instanceId,
         GameInstanceRegistry registry,
         CancellationToken cancellationToken,
-        [Description("Game mode: Normal or HideNSeek. Defaults to Normal.")] string gameMode = "Normal")
+        [Description("Game mode: Normal or HideNSeek. Defaults to Normal.")] string gameMode = "Normal",
+        [Description("Optional server index returned by list_game_servers.")] int? serverIndex = null,
+        [Description("Optional trusted matchmaking base URL, including scheme and port if required.")] string? serverUrl = null)
     {
         if (gameMode is not ("Normal" or "HideNSeek"))
             throw new McpException("gameMode must be Normal or HideNSeek.");
-        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "host_game", new { gameMode }, LongTimeout, null, cancellationToken), Json);
+        ValidateOnlineServerTarget(serverIndex, serverUrl);
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "host_online_game", new { gameMode, serverIndex, serverUrl }, LongTimeout, null, cancellationToken), Json);
     }
 
-    [McpServerTool(Name = "join_game", Destructive = true)]
+    [McpServerTool(Name = "join_online_game", Destructive = true)]
     [Description("Join by room code. Omit the server to search automatically. Wait a few seconds after hosting a new room.")]
-    public static async Task<string> JoinGame(
+    public static async Task<string> JoinOnlineGame(
         [Description("Registered game instance GUID.")] string instanceId,
         [Description("Human-readable Among Us room code.")] string gameCode,
         GameInstanceRegistry registry,
@@ -81,14 +83,19 @@ public sealed class GameTools
         var normalizedCode = gameCode?.Trim().ToUpperInvariant();
         if (normalizedCode is null || normalizedCode.Length is not (4 or 6) || normalizedCode.Any(c => c is < 'A' or > 'Z'))
             throw new McpException("gameCode must contain four or six ASCII letters.");
+        ValidateOnlineServerTarget(serverIndex, serverUrl);
+        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "join_online_game",
+            new { gameCode = normalizedCode, serverIndex, serverUrl }, LongTimeout, null, cancellationToken), Json);
+    }
+
+    private static void ValidateOnlineServerTarget(int? serverIndex, string? serverUrl)
+    {
         if (serverIndex is not null && serverUrl is not null)
             throw new McpException("Specify either serverIndex or serverUrl.");
         if (serverUrl is not null &&
             (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
              uri.Host.Length == 0 || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0))
             throw new McpException("serverUrl must be an HTTP or HTTPS matchmaking base URL without credentials, query, or fragment.");
-        return JsonSerializer.Serialize(await Dispatch(registry, instanceId, "join_game",
-            new { gameCode = normalizedCode, serverIndex, serverUrl }, LongTimeout, null, cancellationToken), Json);
     }
 
     [McpServerTool(Name = "host_local_game", Destructive = true)]
@@ -162,53 +169,88 @@ public sealed class GameTools
         };
     }
 
-    [McpServerTool(Name = "set_window_state", Destructive = true)]
-    [Description("Change the game window state at the user's request.")]
-    public static string SetWindowState(
+    [McpServerTool(Name = "close_game", Destructive = true)]
+    [Description("Request a normal exit for a selected game instance.")]
+    public static string CloseGame(
         [Description("Registered game instance GUID.")] string instanceId,
-        [Description("One of: foreground, restore, background.")] string state,
         GameInstanceRegistry registry)
+    {
+        var instance = registry.GetInstance(instanceId);
+        if (!OperatingSystem.IsWindows())
+            throw new McpException("Closing the game is available only on Windows.");
+        if (!instance.Online)
+            throw new McpException("The selected game instance is offline.");
+
+        var handle = FindRegisteredGameWindow(instance.ProcessId);
+        if (!UnityWindow.PostMessage(handle, UnityWindow.WmClose, IntPtr.Zero, IntPtr.Zero))
+            throw new McpException("Windows could not send the close request to the game window.");
+
+        return JsonSerializer.Serialize(new { instanceId, processId = instance.ProcessId, closeRequested = true }, Json);
+    }
+
+    [McpServerTool(Name = "set_window_state", Destructive = true)]
+    [Description("Change the game window state, resolution, FPS limit, or title.")]
+    public static async Task<string> SetWindowState(
+        [Description("Registered game instance GUID.")] string instanceId,
+        GameInstanceRegistry registry,
+        CancellationToken cancellationToken,
+        [Description("One of foreground, restore, or background. Omit to keep the current window state.")] string? state = null,
+        [Description("Resolution width in pixels. Supply height too.")] int? width = null,
+        [Description("Resolution height in pixels. Supply width too.")] int? height = null,
+        [Description("Positive FPS limit. Setting it disables VSync.")] int? fpsLimit = null,
+        [Description("Custom text after the AmongLLM title prefix. Pass an empty string to clear it.")] string? title = null)
     {
         var instance = registry.GetInstance(instanceId);
         if (!OperatingSystem.IsWindows())
             throw new McpException("Window control is available only on Windows.");
         if (!instance.Online)
             throw new McpException("The selected game instance is offline.");
-        if (instance.State.ValueKind != JsonValueKind.Object || !instance.State.TryGetProperty("loginReady", out var loginReady) ||
-            loginReady.ValueKind != JsonValueKind.True)
-            throw new McpException("Wait for login to finish before changing the game window state.");
-        if (state is not ("foreground" or "restore" or "background"))
+        if (state is not (null or "foreground" or "restore" or "background"))
             throw new McpException("state must be foreground, restore, or background.");
+        if (width.HasValue != height.HasValue || width is <= 0 || height is <= 0)
+            throw new McpException("Supply positive width and height together.");
+        if (fpsLimit is <= 0)
+            throw new McpException("fpsLimit must be positive.");
+        if (title is { Length: > 200 } || title?.Contains('\0') == true)
+            throw new McpException("title must be at most 200 characters and contain no null characters.");
+        if (state == null && width == null && fpsLimit == null && title == null)
+            throw new McpException("Supply state, a resolution, fpsLimit, or title.");
 
-        using var process = Process.GetProcessById(instance.ProcessId);
-        if (process.HasExited || !(Path.GetFileName(process.MainModule?.FileName) ?? "").Equals("Among Us.exe", StringComparison.OrdinalIgnoreCase))
-            throw new McpException("The registered process is no longer the expected Among Us executable.");
+        IntPtr handle = IntPtr.Zero;
+        if (state != null)
+        {
+            if (instance.State.ValueKind != JsonValueKind.Object || !instance.State.TryGetProperty("loginReady", out var loginReady) ||
+                loginReady.ValueKind != JsonValueKind.True)
+                throw new McpException("Wait for login to finish before changing the game window state.");
+            handle = FindRegisteredGameWindow(instance.ProcessId);
+        }
 
-        // A hidden Unity window can leave MainWindowHandle pointing at another window in the same process.
-        var handle = NativeWindow.FindUnityWindow(instance.ProcessId);
-        if (handle == IntPtr.Zero)
-            handle = process.MainWindowHandle;
-        if (handle == IntPtr.Zero)
-            throw new McpException("The registered game process has no main window handle.");
+        JsonElement? display = null;
+        if (width != null || fpsLimit != null || title != null)
+            display = await Dispatch(registry, instanceId, "set_window_state", new { width, height, fpsLimit, title },
+                DefaultTimeout, null, cancellationToken);
+        if (state == null)
+            return JsonSerializer.Serialize(new { instanceId, processId = instance.ProcessId, display }, Json);
 
         if (state == "background")
         {
-            NativeWindow.ShowWindow(handle, NativeWindow.SwMinimize);
+            UnityWindow.ShowWindow(handle, UnityWindow.SwMinimize);
         }
         else
         {
-            if (NativeWindow.IsIconic(handle) || !NativeWindow.IsWindowVisible(handle))
-                NativeWindow.ShowWindow(handle, NativeWindow.SwRestore);
+            if (UnityWindow.IsIconic(handle) || !UnityWindow.IsWindowVisible(handle))
+                UnityWindow.ShowWindow(handle, UnityWindow.SwRestore);
             if (state == "foreground")
-                NativeWindow.SetForegroundWindow(handle);
+                UnityWindow.SetForegroundWindow(handle);
         }
 
         return JsonSerializer.Serialize(new
         {
             instanceId, state, processId = instance.ProcessId,
-            isVisible = NativeWindow.IsWindowVisible(handle),
-            isMinimized = NativeWindow.IsIconic(handle),
-            isForeground = NativeWindow.GetForegroundWindow() == handle
+            isVisible = UnityWindow.IsWindowVisible(handle),
+            isMinimized = UnityWindow.IsIconic(handle),
+            isForeground = UnityWindow.GetForegroundWindow() == handle,
+            display
         }, Json);
     }
 
@@ -656,56 +698,19 @@ public sealed class GameTools
         catch (FormatException) { return false; }
     }
 
-    private static class NativeWindow
+    private static IntPtr FindRegisteredGameWindow(int processId)
     {
-        public const int SwMinimize = 6;
-        public const int SwRestore = 9;
+        using var process = Process.GetProcessById(processId);
+        if (process.HasExited || !(Path.GetFileName(process.MainModule?.FileName) ?? "").Equals("Among Us.exe", StringComparison.OrdinalIgnoreCase))
+            throw new McpException("The registered process is no longer the expected Among Us executable.");
 
-        public static IntPtr FindUnityWindow(int processId)
-        {
-            IntPtr result = IntPtr.Zero;
-            var className = new StringBuilder(256);
-            EnumWindows((window, _) =>
-            {
-                GetWindowThreadProcessId(window, out uint ownerId);
-                if (ownerId != (uint)processId || GetClassName(window, className, className.Capacity) == 0 ||
-                    !string.Equals(className.ToString(), "UnityWndClass", StringComparison.Ordinal))
-                    return true;
-                result = window;
-                return false;
-            }, IntPtr.Zero);
-            return result;
-        }
+        // A hidden Unity window can leave MainWindowHandle pointing at another window in the same process.
+        var handle = UnityWindow.FindUnityWindow(processId);
+        if (handle == IntPtr.Zero)
+            handle = process.MainWindowHandle;
+        if (handle == IntPtr.Zero)
+            throw new McpException("The registered game process has no main window handle.");
 
-        private delegate bool EnumWindowsCallback(IntPtr handle, IntPtr parameter);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetClassName(IntPtr handle, StringBuilder className, int maxCount);
-
-        [DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool ShowWindow(IntPtr handle, int command);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool SetForegroundWindow(IntPtr handle);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool IsIconic(IntPtr handle);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool IsWindowVisible(IntPtr handle);
-
-        [DllImport("user32.dll")]
-        public static extern IntPtr GetForegroundWindow();
+        return handle;
     }
 }

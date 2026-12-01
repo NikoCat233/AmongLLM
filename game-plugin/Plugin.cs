@@ -42,6 +42,7 @@ public sealed class Plugin : BasePlugin
         {
             var harmony = new Harmony(PluginGuid + ".login");
             harmony.CreateClassProcessor(typeof(ItchStartupLogin)).Patch();
+            harmony.CreateClassProcessor(typeof(LoginOnboarding)).Patch();
             harmony.CreateClassProcessor(typeof(LoginPlatformData)).Patch();
         }
         AddComponent<BridgeBehaviour>();
@@ -79,6 +80,10 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
 
     public void Awake()
     {
+        Screen.fullScreenMode = FullScreenMode.Windowed;
+        QualitySettings.vSyncCount = 0;
+        DataManager.Settings.Video.VSync = false;
+        DataManager.Settings.Gameplay.ScreenShake = false;
         originalRunInBackground = Application.runInBackground;
         Application.runInBackground = true;
         socketClient = new SocketClient(EnqueueCommand, message => logMessages.Enqueue(message));
@@ -91,6 +96,8 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
         Application.runInBackground = originalRunInBackground;
         socketClient?.Stop();
         socketClient = null;
+        customWindowTitle = null;
+        UpdateWindowTitle(null);
         RuntimeLogs.Shutdown();
     }
 
@@ -102,6 +109,7 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
         {
             nextHeartbeat = Time.realtimeSinceStartup + 2f;
             SocketSession? session = socketClient?.CurrentSession;
+            UpdateWindowTitle(session);
             object status;
             try { status = GetGameStatus(includeAccountToken: false); }
             catch (Exception error) { status = new { scene = SceneManager.GetActiveScene().name, frame = Time.frameCount, statusError = error.GetType().Name }; }
@@ -223,13 +231,19 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
     private IEnumerator? BuildOperation(CommandWork work, Action<object?> setResult)
     {
         JsonElement p = work.Payload;
-        if (!IsLoginReady() && work.Operation is not ("get_game_status" or "read_game_logs" or "force_logout" or
+        if (!IsLoginReady() && work.Operation is not ("get_game_status" or "read_game_logs" or "force_logout" or "set_window_state" or
             "set_itch_token" or "set_epic_token" or "set_login_type" or "run_login_flow" or "login_with_itch_token" or "login_with_epic_token"))
             throw new InvalidOperationException("The login flow is not complete or its overlay is still open. Wait for login, read logs, or use the login tools.");
-        if (localGameOnly && work.Operation is "host_game" or "join_game")
+        if (localGameOnly && work.Operation is "host_online_game" or "join_online_game")
             throw new InvalidOperationException("This client was forced offline for LocalGame testing. Restart it and complete a normal login before using online rooms.");
         switch (work.Operation)
         {
+            case "set_window_state":
+                return ApplyWindowSettings(
+                    GetProperty(p, "width") is { ValueKind: JsonValueKind.Number } width ? width.GetInt32() : null,
+                    GetProperty(p, "height") is { ValueKind: JsonValueKind.Number } height ? height.GetInt32() : null,
+                    GetProperty(p, "fpsLimit") is { ValueKind: JsonValueKind.Number } fpsLimit ? fpsLimit.GetInt32() : null,
+                    GetStringOrNull(p, "title"), setResult);
             case "capture_screenshot":
                 return CaptureScreenshot(setResult);
             case "get_game_status":
@@ -241,10 +255,11 @@ public sealed partial class BridgeBehaviour : MonoBehaviour
             case "set_game_server":
                 setResult(SetGameServer(GetInt(p, "serverIndex")));
                 return null;
-            case "host_game":
-                return HostGame(work, GetString(p, "gameMode"), setResult);
-            case "join_game":
-                return JoinGame(work, GetString(p, "gameCode"),
+            case "host_online_game":
+            case "join_online_game":
+                return RunOnlineRoomAction(work,
+                    work.Operation == "host_online_game" ? null : GetString(p, "gameCode"),
+                    work.Operation == "host_online_game" ? GetString(p, "gameMode") : null,
                     GetProperty(p, "serverIndex") is { ValueKind: JsonValueKind.Number } serverIndex ? serverIndex.GetInt32() : null,
                     GetStringOrNull(p, "serverUrl"), setResult);
             case "host_local_game":

@@ -30,8 +30,8 @@ Among Us 游戏控制桥：一个本机 HTTP MCP server，以及与之配套的 
 | 类别 | 工具 |
 | --- | --- |
 | 多实例与状态 | `list_instances`、`get_game_status` |
-| 服务器与房间 | `list_game_servers`、`set_game_server`、`host_game`、`join_game`、`host_local_game`、`join_local_game`、`get_room_status` |
-| 游戏画面与窗口 | `capture_game_screenshot`、`set_window_state` |
+| 服务器与房间 | `list_game_servers`、`set_game_server`、`host_online_game`、`join_online_game`、`host_local_game`、`join_local_game`、`get_room_status` |
+| 游戏画面与窗口 | `capture_game_screenshot`、`set_window_state`、`close_game` |
 | 结构化 UI | `get_screen`、`set_text`、`click_button`、`click_sequence` |
 | 账号 | `get_account_info`、`set_itch_token`、`login_with_itch_token`、`force_logout` |
 | 游戏消息 | `send_chat_message`、`send_rpc`、`send_hazel_message` |
@@ -40,7 +40,7 @@ Among Us 游戏控制桥：一个本机 HTTP MCP server，以及与之配套的 
 
 所有游戏命令指定 `instanceId`。点击序列支持依次点击、固定等待和等待按钮出现；单个游戏实例中的命令按顺序执行。断线、取消和超时会停止尚未执行的步骤，已完成的操作不会自动重放。
 
-在线建房先用 `list_game_servers` 取得服务器序号，再用 `set_game_server` 选服并调用 `host_game`。默认模式为 Normal，可选 HideNSeek。`join_game` 接收 4 或 6 位房间代码，可带 `serverIndex` 或 `serverUrl` 直接查询目标服务器。省略目标或索引不存在时，由游戏的 `FindGameByCode` 搜索。建房后等几秒再加入，让服务器有时间同步房间状态。
+`host_online_game` 和 `join_online_game` 均可指定 `serverIndex`（来自 `list_game_servers`）或 `serverUrl`（匹配服务的 HTTP(S) 基础地址），两者任选其一。省略目标时，建房使用当前选区，加房由游戏搜索房间。建房默认 Normal，可选 HideNSeek。加房接收 4 或 6 位房间代码，建房后等几秒再加入。
 
 LocalGame 可直接用 `host_local_game(port?)` 建房，再用 `join_local_game(ip, port?)` 加入。端口默认 22023，`ip` 使用 IPv4 地址。同一电脑上的第二个客户端可用 `127.0.0.1` 加入。`get_room_status` 实时列出按 client ID 排序的玩家，包含 PUID、好友代码、玩家 ID、外观、等级、位置、角色类型、死亡与房主状态。
 
