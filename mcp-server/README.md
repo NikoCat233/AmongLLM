@@ -1,10 +1,28 @@
 # AmongLLM MCP Server
 
-The server exposes the official MCP Streamable HTTP transport and a separate WebSocket bridge for Among Us mod instances.
+The server supports MCP over stdio and Streamable HTTP. Both transports use the same local service and WebSocket bridge for Among Us mod instances.
 
-## Run
+## Configure a client
 
-Requires the .NET 10 SDK/runtime.
+### stdio
+
+The published executable requires the .NET 10 ASP.NET Core Runtime. In clients that accept a command and arguments, use the absolute path to `mcp-server.exe` and pass `--stdio`. For Codex or the ChatGPT desktop app, the shared `~/.codex/config.toml` entry looks like this:
+
+```toml
+[mcp_servers.amongllm]
+command = 'D:\path\to\AmongLLM\artifacts\mcp-server\mcp-server.exe'
+args = ["--stdio"]
+startup_timeout_sec = 20
+tool_timeout_sec = 190
+```
+
+The server can also be launched as `dotnet <absolute path to mcp-server.dll> --stdio` from a regular build. Each stdio process gets its own MCP session. It checks `/healthz` on both supported ports and starts a single background HTTP process on demand. The game's WebSocket connects to that process. Closing stdin cancels pending calls for that stdio session.
+
+Some clients, including Codex on Windows, clean up the entire stdio process tree when a session closes. To keep game connections available across sessions in those clients, run `./scripts/Start-McpServer.ps1` from a separate terminal. The same stdio configuration then reuses the HTTP service.
+
+### Streamable HTTP
+
+To run the HTTP server in the foreground during development, use the .NET 10 SDK:
 
 ```powershell
 dotnet restore

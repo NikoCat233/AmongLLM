@@ -5,19 +5,20 @@ using AmongLLM.Server.Transport;
 
 Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-const int primaryPort = 26767;
-const int fallbackPort = 26768;
+if (args is ["--stdio"])
+    return await StdioRelay.RunAsync();
 
-var bound = await PortBinding.StartFirstAvailableAsync(port => BuildApp(args, port), primaryPort, fallbackPort);
+var bound = await PortBinding.StartFirstAvailableAsync(port => BuildApp(args, port), LocalHttpService.Ports);
 
 bound.App.Logger.LogInformation(ServerLogEvents.ServerStarted,
     "AmongLLM MCP server started; serverId={ServerId}; port={Port}; protocolVersion={ProtocolVersion}; mcpEndpoint={McpEndpoint}; gameWebSocketEndpoint={GameWebSocketEndpoint}.",
     ServiceIdentity.Id,
     bound.Port,
-    1,
+    ServiceIdentity.ProtocolVersion,
     $"http://127.0.0.1:{bound.Port}/mcp",
     $"ws://127.0.0.1:{bound.Port}/game/ws");
 await bound.App.WaitForShutdownAsync();
+return 0;
 
 static WebApplication BuildApp(string[] args, int port)
 {
@@ -61,7 +62,7 @@ static WebApplication BuildApp(string[] args, int port)
     {
         service = ServiceIdentity.Name,
         serverId = ServiceIdentity.Id,
-        protocolVersion = 1,
+        protocolVersion = ServiceIdentity.ProtocolVersion,
         processId = Environment.ProcessId,
         startedAtUtc = ServiceIdentity.StartedAtUtc,
         port

@@ -26,7 +26,7 @@ foreach ($destination in @($serverOutput, (Join-Path $output 'game-plugin'), $sm
         Remove-Item -LiteralPath $absolute -Recurse -Force
     }
 }
-Invoke-Dotnet -Arguments @('publish', (Join-Path $root 'mcp-server/mcp-server.csproj'), '-c', 'Release', '--no-self-contained', '-o', $serverOutput, '-v:minimal')
+Invoke-Dotnet -Arguments @('publish', (Join-Path $root 'mcp-server/mcp-server.csproj'), '-c', 'Release', '--no-self-contained', '-p:PublishSingleFile=true', '-o', $serverOutput, '-v:minimal')
 Invoke-Dotnet -Arguments @('publish', (Join-Path $root 'game-plugin/AmongLLM.GamePlugin.csproj'), '-c', 'Release', '-f', 'net6.0', '--no-self-contained', "-p:LocalAmongUsPath=$GamePath", '-o', $modOutput, '-v:minimal')
 $pluginDll = Join-Path $modOutput 'AmongLLM.GamePlugin.dll'
 $pluginFiles = @(Get-ChildItem -LiteralPath $modOutput -Recurse -File)

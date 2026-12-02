@@ -1,29 +1,41 @@
 # AmongLLM
 
-Among Us 游戏控制桥：一个本机 HTTP MCP server，以及与之配套的 BepInEx IL2CPP mod。服务端支持多个游戏实例；插件通过 WebSocket 注册、上报状态、执行命令并自动重连。
+Among Us 游戏控制桥，支持 MCP stdio 和 Streamable HTTP。多个 MCP 会话可以共用一个服务进程。BepInEx IL2CPP 插件通过 WebSocket 注册各个游戏实例、上报状态、执行命令并自动重连。
 
 ## 构建和运行
 
 需要 .NET 10 SDK；完整测试还需要本机安装 .NET 6 运行时。游戏插件目标为安装内的 .NET 6 / BepInEx IL2CPP，并使用实际游戏生成的 interop DLL。
 
+发布的 MCP 服务为框架依赖的单文件程序，运行时需要安装 .NET 10 ASP.NET Core Runtime。服务配置文件保留在程序旁边。
+
 ```powershell
 ./scripts/Build.ps1 -GamePath D:\Game\20260929
-./scripts/Start-McpServer.ps1
 ```
 
 `artifacts/AmongLLM-game-plugin.zip` 是安装包：将其中的 `BepInEx` 文件夹合并到游戏目录。插件固定发布为依赖宿主 .NET 6 的单个 `AmongLLM.GamePlugin.dll`，Roslyn 编译器依赖内嵌，无需复制其他依赖 DLL 或运行时。也可以直接将 `artifacts/game-plugin/BepInEx/plugins/AmongLLM/AmongLLM.GamePlugin.dll` 放入 `BepInEx/plugins/`。安装后的插件在游戏启动时自动接入服务。
 
 从旧版多 DLL 包升级时，先备份并移除旧 `BepInEx/plugins/AmongLLM/` 目录，再安装单 DLL，避免旧版 Roslyn 或 `System.*` DLL 残留。脚本编译器固定为与游戏内 .NET 6 框架程序集兼容的 Roslyn 4.3.1，无需修改游戏的 `dotnet/` 目录。仅发布插件的命令见 [插件说明](game-plugin/README.md)。
 
-默认地址是 `http://127.0.0.1:26767/mcp`，端口被占用时服务自动尝试 `26768`。游戏插件会检查两个端口的服务身份。服务端以 `[HH:mm:ss] [Level] 消息` 输出实际监听地址、实例连接和命令完成记录，显示 RPC 目标、类型化字段值及 SnapTo 坐标；排队和发送记录降为 Debug。交互终端按级别与结果显示颜色，重定向或设置 `NO_COLOR` 时使用纯文本。时间使用本地时区；默认隐藏 .NET 框架和 MCP 库的普通信息，保留警告和错误。
+## MCP 客户端配置
 
-仓库的 `.codex/config.toml` 已按 HTTP MCP 配置 `amongllm`，默认使用 26767。在服务启动后运行下列命令，可以检测实际端口并更新这个项目的配置；其他 MCP 客户端使用输出的 URL 注册即可：
+**stdio（自动启动）**。将 `command` 设为发布版 `mcp-server.exe` 的绝对路径，参数填 `--stdio`。在本仓库根目录运行以下命令，可为 ChatGPT 桌面端和 Codex 注册同一份本机配置。
 
 ```powershell
-./scripts/Select-McpEndpoint.ps1
+codex mcp add amongllm -- (Resolve-Path ./artifacts/mcp-server/mcp-server.exe).Path --stdio
 ```
 
-项目级配置在受信任的项目中生效。客户端须重新加载 MCP 配置后才会发现新工具。配置依据：[Codex MCP 官方文档](https://developers.openai.com/codex/mcp/)。
+也可以在 ChatGPT 桌面端的设置中搜索 **MCP 服务器**，添加 STDIO 服务器，填入可执行文件的绝对路径和 `--stdio`。在输入框输入 `/mcp` 可以查看连接状态。Windows 上的 Codex 会随会话清理子进程；需要跨会话保持游戏连接时，先独立启动 HTTP 服务，stdio 会话会自动复用。全局 TOML 示例和后台启动命令见 [服务端配置](mcp-server/README.md#stdio)。配置依据见 [ChatGPT MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#connect-codex-to-an-mcp-server)。
+
+**Streamable HTTP（手动启动）**。默认地址为 `http://127.0.0.1:26767/mcp`，端口被占用时使用 `26768`。如要切到 HTTP，启动服务后在另一个终端用实际地址重新注册全局配置。
+
+```powershell
+./scripts/Start-McpServer.ps1
+# 在另一个终端运行
+$endpoint = ./scripts/Select-McpEndpoint.ps1
+codex mcp add amongllm --url $endpoint
+```
+
+其他 MCP 客户端可直接使用脚本输出的 URL。若旧检出目录里还有项目级 `[mcp_servers.amongllm]`，切换前请移除该条目，避免 Codex 把两种传输的字段合并。前台服务会记录实际监听地址、游戏实例连接和命令结果，日志格式见 [服务端日志](mcp-server/README.md#logging)。
 
 ## 能力
 
